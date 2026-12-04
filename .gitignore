@@ -22,9 +22,14 @@ replay_pid*
 .env
 .env.*
 !.env.example
+config.properties
+logtrace.properties
 src/main/resources/config.properties
 src/main/resources/db.properties
 src/main/resources/*.local.properties
+*.secret
+*.pem
+*.key
 !src/main/resources/*.example.properties
 
 # Logs & runtime uploads
@@ -51,3 +56,12 @@ out/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local isolated runtime environments
+.local-mysql/
+.local-tomcat/
+
+# Track sample logs
+!sample-logs/*.log
+!src/main/resources/sample_access.log
+
