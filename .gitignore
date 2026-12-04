@@ -1,0 +1,53 @@
+# Maven build outputs
+target/
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+pom.xml.next
+release.properties
+dependency-reduced-pom.xml
+buildNumber.properties
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.jar
+
+# Java compiled & package files
+*.class
+*.war
+*.ear
+*.nar
+hs_err_pid*
+replay_pid*
+
+# Secrets & local configuration (API keys, DB credentials)
+.env
+.env.*
+!.env.example
+src/main/resources/config.properties
+src/main/resources/db.properties
+src/main/resources/*.local.properties
+!src/main/resources/*.example.properties
+
+# Logs & runtime uploads
+*.log
+logs/
+uploads/
+tmp/
+
+# IDE & Editor
+.idea/
+*.iws
+*.iml
+*.ipr
+out/
+.classpath
+.project
+.settings/
+.metadata/
+.factorypath
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
