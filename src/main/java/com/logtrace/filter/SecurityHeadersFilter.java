@@ -12,11 +12,13 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 @WebFilter("/*")
 public class SecurityHeadersFilter implements Filter {
 
     private static final String UTF_8 = StandardCharsets.UTF_8.name();
+    private static final long MAX_MULTIPART_REQUEST_BYTES = 12_582_912L;
     private static final String CSP_POLICY =
             "default-src 'self'; "
                     + "script-src 'self' https://cdn.jsdelivr.net; "
@@ -56,15 +58,25 @@ public class SecurityHeadersFilter implements Filter {
                     httpResponse.setHeader("Cache-Control", "no-store, max-age=0");
                     httpResponse.setHeader("Pragma", "no-cache");
 
-                    if ("POST".equalsIgnoreCase(httpReq.getMethod()) && !CsrfTokenUtil.isValid(httpReq)) {
-                        CsrfTokenUtil.getOrCreateToken(httpReq);
-                        httpResponse.setStatus(HttpServletResponse.SC_FORBIDDEN);
-                        httpReq.setAttribute("errorCode", HttpServletResponse.SC_FORBIDDEN);
-                        httpReq.setAttribute(
-                                "errorMessage",
-                                "요청 확인 시간이 만료되었거나 올바르지 않은 요청입니다. 화면을 새로고침한 뒤 다시 시도해 주세요.");
-                        httpReq.getRequestDispatcher("/WEB-INF/views/error.jsp").forward(httpReq, httpResponse);
-                        return;
+                    if ("POST".equalsIgnoreCase(httpReq.getMethod())) {
+                        if (isOversizedMultipart(httpReq)) {
+                            forwardError(httpReq, httpResponse, HttpServletResponse.SC_BAD_REQUEST,
+                                    "업로드 가능한 최대 파일 크기(10MB)를 초과했습니다.");
+                            return;
+                        }
+                        boolean csrfValid;
+                        try {
+                            csrfValid = CsrfTokenUtil.isValid(httpReq);
+                        } catch (IllegalStateException ex) {
+                            forwardError(httpReq, httpResponse, HttpServletResponse.SC_BAD_REQUEST,
+                                    "업로드 가능한 최대 파일 크기(10MB)를 초과했습니다.");
+                            return;
+                        }
+                        if (!csrfValid) {
+                            forwardError(httpReq, httpResponse, HttpServletResponse.SC_FORBIDDEN,
+                                    "요청 확인 시간이 만료되었거나 올바르지 않은 요청입니다. 화면을 새로고침한 뒤 다시 시도해 주세요.");
+                            return;
+                        }
                     }
 
                     CsrfTokenUtil.getOrCreateToken(httpReq);
@@ -75,19 +87,24 @@ public class SecurityHeadersFilter implements Filter {
         chain.doFilter(request, response);
     }
 
+    private static void forwardError(HttpServletRequest req, HttpServletResponse resp,
+                                     int status, String message) throws ServletException, IOException {
+        CsrfTokenUtil.getOrCreateToken(req);
+        resp.setStatus(status);
+        req.setAttribute("errorCode", status);
+        req.setAttribute("errorMessage", message);
+        req.getRequestDispatcher("/WEB-INF/views/error.jsp").forward(req, resp);
+    }
+
+    private static boolean isOversizedMultipart(HttpServletRequest req) {
+        String ct = req.getContentType();
+        return ct != null
+                && ct.toLowerCase(Locale.ROOT).startsWith("multipart/")
+                && req.getContentLengthLong() > MAX_MULTIPART_REQUEST_BYTES;
+    }
+
     private static boolean isStaticAsset(HttpServletRequest req) {
         String servletPath = req.getServletPath();
-        if (servletPath != null && servletPath.startsWith("/assets/")) {
-            return true;
-        }
-        String uri = req.getRequestURI();
-        String ctx = req.getContextPath();
-        if (uri != null) {
-            String rel = (ctx != null && !ctx.isEmpty() && uri.startsWith(ctx))
-                    ? uri.substring(ctx.length())
-                    : uri;
-            return rel.startsWith("/assets/");
-        }
-        return false;
+        return servletPath != null && servletPath.startsWith("/assets/");
     }
 }

@@ -1,6 +1,5 @@
 package com.logtrace.dao;
 
-import com.logtrace.config.DataSourceProvider;
 import com.logtrace.model.CaseIpFinding;
 import com.logtrace.model.FindingFilter;
 import com.logtrace.util.StringUtil;
@@ -11,6 +10,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -109,59 +109,38 @@ public class CaseIpFindingDao {
         }
     }
 
-    public List<CaseIpFinding> findByCaseId(long caseId, FindingFilter filter) throws SQLException {
+    public List<CaseIpFinding> findByCaseId(Connection conn, long caseId, FindingFilter filter) throws SQLException {
         StringBuilder sql = new StringBuilder(SELECT_BASE)
                 .append("WHERE f.case_id = ?");
         List<Object> params = new ArrayList<>();
         params.add(caseId);
 
         if (filter != null) {
-            if (!StringUtil.isBlank(filter.getKeyword())) {
-                String like = JdbcHelper.likePattern(filter.getKeyword());
-                sql.append(" AND (f.ip_address LIKE ?").append(JdbcHelper.LIKE_ESCAPE)
-                        .append(" OR f.org_name LIKE ?").append(JdbcHelper.LIKE_ESCAPE)
-                        .append(" OR f.main_attack_types LIKE ?").append(JdbcHelper.LIKE_ESCAPE)
-                        .append(" OR f.open_ports LIKE ?").append(JdbcHelper.LIKE_ESCAPE)
-                        .append(" OR f.analyst_note LIKE ?").append(JdbcHelper.LIKE_ESCAPE)
-                        .append(")");
-                params.add(like);
-                params.add(like);
-                params.add(like);
-                params.add(like);
-                params.add(like);
-            }
-            if (JdbcHelper.isActiveFilter(filter.getRiskLevel())) {
-                sql.append(" AND f.risk_level = ?");
-                params.add(filter.getRiskLevel().trim().toUpperCase(Locale.ROOT));
-            }
-            if (JdbcHelper.isActiveFilter(filter.getCountryCode())) {
-                sql.append(" AND f.country_code = ?");
-                params.add(filter.getCountryCode().trim().toUpperCase(Locale.ROOT));
-            }
-            if (JdbcHelper.isActiveFilter(filter.getActionTag())) {
-                sql.append(" AND f.action_tag = ?");
-                params.add(filter.getActionTag().trim().toUpperCase(Locale.ROOT));
-            }
+            JdbcHelper.appendKeywordFilter(sql, params, filter.getKeyword(),
+                    "f.ip_address", "f.org_name", "f.main_attack_types", "f.open_ports", "f.analyst_note");
+            JdbcHelper.appendUpperEqualsFilter(sql, params, "f.risk_level", filter.getRiskLevel());
+            JdbcHelper.appendUpperEqualsFilter(sql, params, "f.country_code", filter.getCountryCode());
+            JdbcHelper.appendUpperEqualsFilter(sql, params, "f.action_tag", filter.getActionTag());
         }
 
         String sortColumn = resolveSortColumn(filter != null ? filter.getSortBy() : null);
         String sortDir = resolveSortDir(filter != null ? filter.getSortDir() : null);
         sql.append(" ORDER BY ").append(sortColumn).append(" ").append(sortDir).append(", f.finding_id ASC");
 
-        return JdbcHelper.queryList(sql.toString(), params, CaseIpFindingDao::mapRow);
+        return JdbcHelper.queryList(conn, sql.toString(), params, CaseIpFindingDao::mapRow);
     }
 
     public boolean updateAction(long caseId, long findingId, String actionTag, String analystNote) throws SQLException {
-        String sql = "UPDATE case_ip_findings SET action_tag = ?, analyst_note = ? WHERE finding_id = ? AND case_id = ?";
-        try (Connection conn = DataSourceProvider.getDataSource().getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, StringUtil.truncate(
-                    StringUtil.defaultIfBlank(actionTag, "NEEDS_REVIEW").toUpperCase(Locale.ROOT), 20));
-            ps.setString(2, StringUtil.truncate(analystNote, 500));
-            ps.setLong(3, findingId);
-            ps.setLong(4, caseId);
-            return ps.executeUpdate() > 0;
-        }
+        String sql = "UPDATE case_ip_findings SET action_tag = ?, analyst_note = ? "
+                + "WHERE finding_id = ? AND case_id = ?";
+        List<Object> params = Arrays.asList(
+                StringUtil.truncate(
+                        StringUtil.defaultIfBlank(actionTag, "NEEDS_REVIEW").toUpperCase(Locale.ROOT), 20),
+                StringUtil.truncate(analystNote, 500),
+                findingId,
+                caseId
+        );
+        return JdbcHelper.executeUpdate(sql, params) > 0;
     }
 
     private static CaseIpFinding mapRow(ResultSet rs) throws SQLException {

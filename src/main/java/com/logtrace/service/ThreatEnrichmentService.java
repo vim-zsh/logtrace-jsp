@@ -11,6 +11,7 @@ import com.logtrace.client.InternetDbClient;
 import com.logtrace.client.KisaWhoisClient;
 import com.logtrace.client.RdapClient;
 import com.logtrace.config.AppConfig;
+import com.logtrace.config.DataSourceProvider;
 import com.logtrace.dao.IpIntelCacheDao;
 import com.logtrace.model.IpIntel;
 import com.logtrace.util.DateTimeUtil;
@@ -22,21 +23,22 @@ import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
-/**
- * Threat intelligence enrichment service backed by MySQL TTL cache and external Open JSON APIs.
- */
 public class ThreatEnrichmentService {
 
     private static final Logger LOG = LoggerFactory.getLogger(ThreatEnrichmentService.class);
@@ -46,17 +48,14 @@ public class ThreatEnrichmentService {
     public static final String SOURCE_INVALID_IP = "INVALID_IP";
     public static final String SOURCE_API_UNAVAILABLE = "API_UNAVAILABLE";
 
+    private static final long PRUNE_COOLDOWN_MS = 15L * 60L * 1000L;
+    private static final AtomicLong LAST_PRUNE_MS = new AtomicLong(0L);
+
     private static final Gson PRETTY_GSON = new GsonBuilder()
             .setPrettyPrinting()
             .disableHtmlEscaping()
             .create();
 
-    private static final Pattern IPV4_PATTERN = Pattern.compile(
-            "^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d))\\."
-                    + "((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d))\\."
-                    + "((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d))\\."
-                    + "((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d))$"
-    );
     private static final Pattern IPV6_CHARS_PATTERN = Pattern.compile("^[0-9a-fA-F:.]+$");
 
     private final IpIntelCacheDao ipIntelCacheDao;
@@ -85,6 +84,9 @@ public class ThreatEnrichmentService {
     public record EnrichmentResolution(IpIntel intel, boolean persistToCache) {
     }
 
+    public record CachedIpPage(int totalCount, List<IpIntel> items, Optional<IpIntel> selectedIntel) {
+    }
+
     public static String prettyPrintJson(String rawJson) {
         if (StringUtil.isBlank(rawJson)) {
             return "";
@@ -105,13 +107,10 @@ public class ThreatEnrichmentService {
         if (trimmed.isEmpty() || trimmed.length() > 45) {
             return false;
         }
-        if (IPV4_PATTERN.matcher(trimmed).matches()) {
+        if (parseIpv4Octets(trimmed) != null || unwrapIpv4Mapped(trimmed) != null) {
             return true;
         }
-        if (unwrapIpv4Mapped(trimmed) != null) {
-            return true;
-        }
-        if (trimmed.contains(":") && IPV6_CHARS_PATTERN.matcher(trimmed).matches()) {
+        if (trimmed.indexOf(':') >= 0 && IPV6_CHARS_PATTERN.matcher(trimmed).matches()) {
             try {
                 InetAddress addr = InetAddress.getByName(trimmed);
                 return addr instanceof Inet6Address || addr instanceof Inet4Address;
@@ -122,10 +121,6 @@ public class ThreatEnrichmentService {
         return false;
     }
 
-    /**
-     * Canonicalizes IPv4 and IPv6 literals without DNS lookups so compressed and uncompressed
-     * IPv6 forms (e.g. {@code 2001:db8::1} and {@code 2001:0db8:0:0:0:0:0:1}) map to a single cache key.
-     */
     public static String canonicalizeIp(String ip) {
         if (StringUtil.isBlank(ip)) {
             return "";
@@ -138,10 +133,10 @@ public class ThreatEnrichmentService {
         if (unwrapped != null) {
             return unwrapped;
         }
-        if (IPV4_PATTERN.matcher(trimmed).matches()) {
+        if (parseIpv4Octets(trimmed) != null) {
             return trimmed;
         }
-        if (trimmed.contains(":") && IPV6_CHARS_PATTERN.matcher(trimmed).matches()) {
+        if (trimmed.indexOf(':') >= 0 && IPV6_CHARS_PATTERN.matcher(trimmed).matches()) {
             try {
                 InetAddress addr = InetAddress.getByName(trimmed);
                 return InetAddress.getByAddress(addr.getAddress())
@@ -164,17 +159,12 @@ public class ThreatEnrichmentService {
         }
 
         String unwrapped = unwrapIpv4Mapped(trimmed);
-        String ipv4Candidate = unwrapped != null ? unwrapped : trimmed;
-        Matcher ipv4Matcher = IPV4_PATTERN.matcher(ipv4Candidate);
-        if (ipv4Matcher.matches()) {
-            int o1 = Integer.parseInt(ipv4Matcher.group(1));
-            int o2 = Integer.parseInt(ipv4Matcher.group(3));
-            int o3 = Integer.parseInt(ipv4Matcher.group(5));
-            int o4 = Integer.parseInt(ipv4Matcher.group(7));
-            return isPrivateOrReservedIpv4Octets(o1, o2, o3, o4);
+        int[] ipv4 = parseIpv4Octets(unwrapped != null ? unwrapped : trimmed);
+        if (ipv4 != null) {
+            return isPrivateOrReservedIpv4Octets(ipv4[0], ipv4[1], ipv4[2], ipv4[3]);
         }
 
-        if (trimmed.contains(":") && IPV6_CHARS_PATTERN.matcher(trimmed).matches()) {
+        if (trimmed.indexOf(':') >= 0 && IPV6_CHARS_PATTERN.matcher(trimmed).matches()) {
             try {
                 InetAddress addr = InetAddress.getByName(trimmed);
                 if (addr instanceof Inet4Address) {
@@ -191,11 +181,9 @@ public class ThreatEnrichmentService {
                 }
                 byte[] bytes = addr.getAddress();
                 if (bytes.length == 16) {
-                    // IPv6 Unique Local Address fc00::/7
                     if ((bytes[0] & 0xFE) == 0xFC) {
                         return true;
                     }
-                    // RFC 3849 documentation prefix 2001:db8::/32
                     if ((bytes[0] & 0xFF) == 0x20
                             && (bytes[1] & 0xFF) == 0x01
                             && (bytes[2] & 0xFF) == 0x0D
@@ -212,6 +200,44 @@ public class ThreatEnrichmentService {
         return true;
     }
 
+    private static int[] parseIpv4Octets(String s) {
+        int len = s.length();
+        if (len < 7 || len > 15) {
+            return null;
+        }
+        int[] octets = new int[4];
+        int part = 0;
+        int val = 0;
+        int digits = 0;
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (c == '.') {
+                if (digits == 0 || part == 3) {
+                    return null;
+                }
+                octets[part++] = val;
+                val = 0;
+                digits = 0;
+            } else if (c >= '0' && c <= '9') {
+                if (digits > 0 && val == 0) {
+                    return null;
+                }
+                val = val * 10 + (c - '0');
+                digits++;
+                if (digits > 3 || val > 255) {
+                    return null;
+                }
+            } else {
+                return null;
+            }
+        }
+        if (part != 3 || digits == 0) {
+            return null;
+        }
+        octets[3] = val;
+        return octets;
+    }
+
     static boolean isPrivateOrReservedIpv4Octets(int o1, int o2, int o3, int o4) {
         if (o4 < 0) {
             return true;
@@ -220,35 +246,30 @@ public class ThreatEnrichmentService {
                 || o1 == 10
                 || o1 == 127
                 || o1 >= 224
-                || (o1 == 100 && o2 >= 64 && o2 <= 127)       // RFC 6598 CGNAT 100.64.0.0/10
-                || (o1 == 169 && o2 == 254)                   // RFC 3927 link-local 169.254.0.0/16
-                || (o1 == 172 && o2 >= 16 && o2 <= 31)        // RFC 1918 172.16.0.0/12
-                || (o1 == 192 && o2 == 0 && o3 == 0)          // RFC 6890 192.0.0.0/24
-                || (o1 == 192 && o2 == 0 && o3 == 2)          // RFC 5737 TEST-NET-1 192.0.2.0/24
-                || (o1 == 192 && o2 == 168)                   // RFC 1918 192.168.0.0/16
-                || (o1 == 198 && (o2 == 18 || o2 == 19))      // RFC 2544 benchmark 198.18.0.0/15
-                || (o1 == 198 && o2 == 51 && o3 == 100)       // RFC 5737 TEST-NET-2 198.51.100.0/24
-                || (o1 == 203 && o2 == 0 && o3 == 113);       // RFC 5737 TEST-NET-3 203.0.113.0/24
+                || (o1 == 100 && o2 >= 64 && o2 <= 127)
+                || (o1 == 169 && o2 == 254)
+                || (o1 == 172 && o2 >= 16 && o2 <= 31)
+                || (o1 == 192 && o2 == 0 && o3 == 0)
+                || (o1 == 192 && o2 == 0 && o3 == 2)
+                || (o1 == 192 && o2 == 168)
+                || (o1 == 198 && (o2 == 18 || o2 == 19))
+                || (o1 == 198 && o2 == 51 && o3 == 100)
+                || (o1 == 203 && o2 == 0 && o3 == 113);
     }
 
     private static String unwrapIpv4Mapped(String trimmed) {
-        if (trimmed == null) {
+        if (trimmed == null || trimmed.length() < 14) {
             return null;
         }
-        String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("::ffff:")) {
+        if (trimmed.regionMatches(true, 0, "::ffff:", 0, 7)) {
             String suffix = trimmed.substring(7);
-            if (IPV4_PATTERN.matcher(suffix).matches()) {
+            if (parseIpv4Octets(suffix) != null) {
                 return suffix;
             }
         }
         return null;
     }
 
-    /**
-     * Read-only cache inspection for idempotent {@code GET /ips?selectedIp=...}.
-     * Never calls external APIs and never writes to {@code ip_intel_cache}.
-     */
     public Optional<IpIntel> getCachedIntel(String ipAddress) {
         String canonical = normalizeAndValidateIp(ipAddress);
         if (isPrivateOrReservedIp(canonical)) {
@@ -279,6 +300,46 @@ public class ThreatEnrichmentService {
         return resolution.intel();
     }
 
+    public Map<String, IpIntel> prefetchCached(Collection<String> canonicalIps) {
+        if (canonicalIps == null || canonicalIps.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        try {
+            return ipIntelCacheDao.findByIps(canonicalIps);
+        } catch (SQLException e) {
+            LOG.warn("Failed to prefetch ip_intel_cache batch: {}", e.getMessage());
+            return Collections.emptyMap();
+        }
+    }
+
+    public static boolean isFreshValidCache(IpIntel cached) {
+        return cached != null && !isRetryableCache(cached) && isWithinTtl(cached.getFetchedAt());
+    }
+
+    public EnrichmentResolution resolveWithPrefetchedCache(String canonicalIp,
+                                                           IpIntel prefetched,
+                                                           boolean allowExternalLookup) {
+        if (isFreshValidCache(prefetched)) {
+            return new EnrichmentResolution(prefetched, false);
+        }
+        if (!allowExternalLookup) {
+            if (prefetched != null && !isRetryableCache(prefetched)) {
+                return new EnrichmentResolution(prefetched, false);
+            }
+            return new EnrichmentResolution(buildSkippedCapIntel(canonicalIp), false);
+        }
+
+        IpIntel enriched = enrichFromExternalApis(canonicalIp);
+        if (StringUtil.isBlank(enriched.getSourceApis())) {
+            if (prefetched != null && !isRetryableCache(prefetched)) {
+                LOG.warn("External APIs failed for {}; preserving existing valid cache entry.", canonicalIp);
+                return new EnrichmentResolution(prefetched, false);
+            }
+            return new EnrichmentResolution(buildApiUnavailableIntel(canonicalIp), false);
+        }
+        return new EnrichmentResolution(enriched, true);
+    }
+
     public EnrichmentResolution resolveForBatch(String ipAddress, boolean allowExternalLookup) {
         String trimmed = StringUtil.trimToEmpty(ipAddress);
         if (trimmed.isEmpty()) {
@@ -296,37 +357,29 @@ public class ThreatEnrichmentService {
             return new EnrichmentResolution(buildPrivateIntel(canonical), false);
         }
 
-        Optional<IpIntel> cachedOpt = findCachedSafely(canonical);
-        if (cachedOpt.isPresent()) {
-            IpIntel cached = cachedOpt.get();
-            boolean retryable = isRetryableCache(cached);
-            if (!forceRefresh && !retryable && isWithinTtl(cached.getFetchedAt())) {
-                return new EnrichmentResolution(cached, false);
-            }
-            if (!allowExternalLookup && !retryable) {
-                return new EnrichmentResolution(cached, false);
-            }
+        IpIntel cached = findCachedSafely(canonical).orElse(null);
+        if (!forceRefresh) {
+            return resolveWithPrefetchedCache(canonical, cached, allowExternalLookup);
         }
 
         if (!allowExternalLookup) {
+            if (cached != null && !isRetryableCache(cached)) {
+                return new EnrichmentResolution(cached, false);
+            }
             return new EnrichmentResolution(buildSkippedCapIntel(canonical), false);
         }
 
         IpIntel enriched = enrichFromExternalApis(canonical);
         if (StringUtil.isBlank(enriched.getSourceApis())) {
-            if (cachedOpt.isPresent() && !isRetryableCache(cachedOpt.get())) {
+            if (cached != null && !isRetryableCache(cached)) {
                 LOG.warn("External APIs failed for {}; preserving existing valid cache entry.", canonical);
-                return new EnrichmentResolution(cachedOpt.get(), false);
+                return new EnrichmentResolution(cached, false);
             }
             return new EnrichmentResolution(buildApiUnavailableIntel(canonical), false);
         }
         return new EnrichmentResolution(enriched, true);
     }
 
-    /**
-     * Preserves any existing valid cache entry when a batch deadline expires or throws,
-     * falling back to {@code API_UNAVAILABLE} only when no cached record exists.
-     */
     public IpIntel fallbackToCacheOrUnavailable(String ipAddress) {
         String canonical = canonicalizeIp(ipAddress);
         Optional<IpIntel> cachedOpt = findCachedSafely(canonical);
@@ -336,31 +389,58 @@ public class ThreatEnrichmentService {
         return buildApiUnavailableIntel(canonical);
     }
 
-    public List<IpIntel> listCachedIps(String keyword, String countryCode, String sortBy) {
-        try {
-            return ipIntelCacheDao.findAll(keyword, countryCode, sortBy);
+    public static IpIntel fallbackToPrefetchedOrUnavailable(String canonicalIp, IpIntel prefetched) {
+        if (prefetched != null && !isRetryableCache(prefetched)) {
+            return prefetched;
+        }
+        return buildApiUnavailableIntel(canonicalIp);
+    }
+
+    public CachedIpPage loadCachedIpPage(String keyword,
+                                         String countryCode,
+                                         String sortBy,
+                                         int requestedPage,
+                                         int pageSize,
+                                         String validatedSelectedCanonical,
+                                         String rawSelectedInput) {
+        try (Connection conn = DataSourceProvider.getDataSource().getConnection()) {
+            Optional<IpIntel> selectedOpt = Optional.empty();
+            if (validatedSelectedCanonical != null) {
+                if (isPrivateOrReservedIp(validatedSelectedCanonical)) {
+                    selectedOpt = Optional.of(buildPrivateIntel(validatedSelectedCanonical));
+                } else {
+                    selectedOpt = ipIntelCacheDao.findByIp(conn, validatedSelectedCanonical);
+                    if (selectedOpt.isEmpty() && rawSelectedInput != null
+                            && !rawSelectedInput.equals(validatedSelectedCanonical)) {
+                        selectedOpt = ipIntelCacheDao.findByIp(conn, rawSelectedInput);
+                    }
+                }
+            }
+
+            int total = ipIntelCacheDao.countAll(conn, keyword, countryCode);
+            if (total == 0) {
+                return new CachedIpPage(0, Collections.emptyList(), selectedOpt);
+            }
+            int safeSize = Math.max(1, pageSize);
+            int totalPages = Math.max(1, (int) Math.ceil((double) total / safeSize));
+            int currentPage = Math.min(Math.max(1, requestedPage), totalPages);
+            List<IpIntel> items = ipIntelCacheDao.findAll(conn, keyword, countryCode, sortBy, currentPage, safeSize);
+            return new CachedIpPage(total, items, selectedOpt);
         } catch (SQLException e) {
             throw new IllegalStateException("캐시된 IP 목록을 조회하지 못했습니다.", e);
         }
     }
 
-    public List<IpIntel> listCachedIps(String keyword, String countryCode, String sortBy, int page, int pageSize) {
-        try {
-            return ipIntelCacheDao.findAll(keyword, countryCode, sortBy, page, pageSize);
-        } catch (SQLException e) {
-            throw new IllegalStateException("캐시된 IP 목록을 조회하지 못했습니다.", e);
-        }
-    }
-
-    public int countCachedIps(String keyword, String countryCode) {
-        try {
-            return ipIntelCacheDao.countAll(keyword, countryCode);
-        } catch (SQLException e) {
-            throw new IllegalStateException("캐시된 IP 건수를 조회하지 못했습니다.", e);
-        }
+    public static String validateSelectedIpOrThrow(String ipAddress) {
+        return normalizeAndValidateIp(ipAddress);
     }
 
     void pruneStaleCacheQuietly() {
+        long nowMs = System.currentTimeMillis();
+        long prev = LAST_PRUNE_MS.get();
+        if (nowMs - prev < PRUNE_COOLDOWN_MS || !LAST_PRUNE_MS.compareAndSet(prev, nowMs)) {
+            return;
+        }
         try {
             int retentionHours = Math.max(24, AppConfig.getCacheTtlHours() * 7);
             ipIntelCacheDao.pruneExpired(retentionHours);
@@ -372,7 +452,7 @@ public class ThreatEnrichmentService {
     private IpIntel enrichFromExternalApis(String canonicalIp) {
         String kisaKey = AppConfig.getKisaWhoisApiKey();
         String abuseKey = AppConfig.getAbuseIpDbApiKey();
-        long overallDeadlineSeconds = Math.max(2L, AppConfig.getApiTimeoutSeconds() + 2L);
+        long overallDeadlineSeconds = AppConfig.getApiTimeoutSeconds() + 2L;
 
         CompletableFuture<Optional<InternetDbClient.InternetDbResult>> internetDbFuture =
                 internetDbClient.lookupAsync(canonicalIp);
@@ -414,7 +494,7 @@ public class ThreatEnrichmentService {
             kisaCountry = kisa.getCountryCode();
             kisaOrg = kisa.getOrgName();
             kisaRange = kisa.getNetworkRange();
-            summaryJson.add("kisaWhois", parseOrEmpty(kisa.getRawJson()));
+            summaryJson.add("kisaWhois", toJsonElement(kisa.getParsedJson(), kisa.getRawJson()));
         }
 
         String rdapCountry = null;
@@ -458,7 +538,7 @@ public class ThreatEnrichmentService {
             intel.setOpenPorts(idb.getOpenPorts());
             intel.setExposedVulnsCount(idb.getExposedVulnsCount());
             intel.setHostnames(idb.getHostnames());
-            summaryJson.add("internetdb", parseOrEmpty(idb.getRawJson()));
+            summaryJson.add("internetdb", toJsonElement(idb.getParsedJson(), idb.getRawJson()));
         } else {
             intel.setOpenPorts("");
             intel.setExposedVulnsCount(0);
@@ -485,7 +565,14 @@ public class ThreatEnrichmentService {
     }
 
     private static <T> Optional<T> getCompletedOptional(CompletableFuture<Optional<T>> future) {
-        if (future == null || !future.isDone() || future.isCompletedExceptionally() || future.isCancelled()) {
+        if (future == null) {
+            return Optional.empty();
+        }
+        if (!future.isDone()) {
+            future.cancel(true);
+            return Optional.empty();
+        }
+        if (future.isCompletedExceptionally() || future.isCancelled()) {
             return Optional.empty();
         }
         Optional<T> value = future.getNow(Optional.empty());
@@ -577,8 +664,7 @@ public class ThreatEnrichmentService {
         if (fetchedAt == null) {
             return false;
         }
-        int ttlHours = Math.max(1, AppConfig.getCacheTtlHours());
-        return fetchedAt.plusHours(ttlHours).isAfter(DateTimeUtil.now());
+        return fetchedAt.plusHours(AppConfig.getCacheTtlHours()).isAfter(DateTimeUtil.now());
     }
 
     private static String normalizeAndValidateIp(String ipAddress) {
@@ -592,7 +678,10 @@ public class ThreatEnrichmentService {
         throw new IllegalArgumentException("유효한 IPv4 또는 IPv6 주소 형식이 아닙니다: " + trimmed);
     }
 
-    private static JsonElement parseOrEmpty(String rawJson) {
+    private static JsonElement toJsonElement(JsonObject parsed, String rawJson) {
+        if (parsed != null) {
+            return parsed;
+        }
         if (StringUtil.isBlank(rawJson)) {
             return new JsonObject();
         }

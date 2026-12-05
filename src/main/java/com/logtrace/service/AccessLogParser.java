@@ -33,10 +33,6 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Combined/Common Access Log streaming parser with 8 rule-based attack detectors
- * and 10-minute sliding-window threshold detection.
- */
 public class AccessLogParser {
 
     public static final String ATTACK_SQLI = "SQLI";
@@ -53,8 +49,6 @@ public class AccessLogParser {
     public static final long THRESHOLD_WINDOW_MINUTES = 10L;
     private static final int MAX_THRESHOLD_EVENTS_PER_IP = 50;
 
-    // Non-greedy URI capture anchored before optional HTTP version + closing quote + status/bytes
-    // so literal double-quotes inside XSS/SQLi payloads are preserved and parsed.
     private static final Pattern LOG_PATTERN = Pattern.compile(
             "^(\\S+)\\s+\\S+\\s+\\S+\\s+\\[([^\\]]+)\\]\\s+\"([A-Z]+)\\s+(.+?)(?:\\s+HTTP/[^\\s\"]+)?\"\\s+(\\d{3})\\s+(\\d+|-)(?:\\s+\"[^\"]*\"\\s+\"([^\"]*)\")?"
     );
@@ -67,7 +61,6 @@ public class AccessLogParser {
     private static final Pattern INVALID_PERCENT_PATTERN = Pattern.compile("%(?![0-9a-fA-F]{2})");
     private static final Pattern MULTI_SPACE_PATTERN = Pattern.compile("\\s+");
 
-    // Bounded, atomic-friendly SQLi patterns evaluated on lowercased, comment-stripped text
     private static final Pattern[] SQLI_PATTERNS = {
             Pattern.compile("\\bunion\\s+(?:all\\s+)?select\\b"),
             Pattern.compile("(?:^|['\"\\s)+(])(?:or|and)\\s+\\(*(?:['\"]?[a-z0-9_]+['\"]?\\s*=\\s*['\"]?[a-z0-9_]+|''\\s*=\\s*''|\"\"\\s*=\\s*\"\")"),
@@ -95,7 +88,6 @@ public class AccessLogParser {
     private static final String[] SENSITIVE_PATH_TOKENS = {
             "/wp-admin", "/wp-login.php", "/phpmyadmin", "/manager/html", "/actuator"
     };
-    // Match /.git or /.env cleanly without false-positiving /.github/workflows/ci.yml or /environment
     private static final Pattern[] SENSITIVE_FILE_PATTERNS = {
             Pattern.compile("(?:/|^)\\.git(?:/|[?#;]|$)"),
             Pattern.compile("(?:/|^)\\.env(?:[./?#;]|$)"),
@@ -170,20 +162,7 @@ public class AccessLogParser {
         return idx == 0 ? text : text.substring(idx);
     }
 
-    ParsedLogLine parseLine(String rawLine) {
-        return parseLine(rawLine, true);
-    }
-
-    private static ParsedLogLine parseLine(String rawLine, boolean stripBom) {
-        if (rawLine == null) {
-            return null;
-        }
-        String candidate = stripBom ? stripLeadingBom(rawLine) : rawLine;
-        String trimmed = candidate.trim();
-        return trimmed.isEmpty() ? null : parseCleanLine(trimmed);
-    }
-
-    private static ParsedLogLine parseCleanLine(String trimmed) {
+    private static ParsedLogLine parseCleanLine(String trimmed, TimestampCache tsCache) {
         Matcher matcher = LOG_PATTERN.matcher(trimmed);
         if (!matcher.find()) {
             return null;
@@ -191,7 +170,7 @@ public class AccessLogParser {
 
         ParsedLogLine line = new ParsedLogLine();
         line.setIpAddress(StringUtil.nonNull(StringUtil.truncate(matcher.group(1), 45)));
-        line.setEventTime(parseTimestamp(matcher.group(2)));
+        line.setEventTime(tsCache.parse(matcher.group(2)));
         line.setHttpMethod(StringUtil.nonNull(StringUtil.truncate(matcher.group(3), 10)));
         line.setRequestUri(StringUtil.nonNull(StringUtil.truncate(matcher.group(4), 1000)));
         line.setStatusCode(parseIntSafe(matcher.group(5), 0));
@@ -225,10 +204,9 @@ public class AccessLogParser {
         }
         DigestInputStream digestStream = new DigestInputStream(inputStream, digest);
         ParseResult result = parse(new InputStreamReader(digestStream, StandardCharsets.UTF_8));
-        // Drain any trailing bytes if reader stopped at EOF boundary
         byte[] drainBuf = new byte[1024];
         while (digestStream.read(drainBuf) != -1) {
-            // consume remaining stream bytes for exact digest
+            // drain remaining stream bytes so SHA-256 covers the full upload
         }
         String sha256 = HexFormat.of().formatHex(digest.digest());
         return new StreamParseResult(result, sha256);
@@ -246,6 +224,7 @@ public class AccessLogParser {
         int parsedLines = 0;
         int lineIdx = 0;
         boolean firstRawLine = true;
+        TimestampCache tsCache = new TimestampCache();
 
         List<LogEvent> suspiciousEvents = new ArrayList<>();
         Map<String, IpAccumulator> accumulators = new LinkedHashMap<>();
@@ -260,19 +239,27 @@ public class AccessLogParser {
                 continue;
             }
             totalLines++;
-            ParsedLogLine parsed = parseCleanLine(trimmed);
+            ParsedLogLine parsed = parseCleanLine(trimmed, tsCache);
             if (parsed != null) {
                 parsedLines++;
                 IpAccumulator acc = accumulators.computeIfAbsent(parsed.getIpAddress(), IpAccumulator::new);
                 acc.recordLine(parsed);
 
-                if (isAuthFailure(parsed)) {
+                String rawUri = parsed.getRequestUri();
+                String rawUriLower = rawUri == null ? "" : rawUri.toLowerCase(Locale.ROOT);
+                String decodedUri = safeUrlDecode(rawUri);
+                String decodedUriLower = decodedUri.equals(rawUri)
+                        ? rawUriLower
+                        : decodedUri.toLowerCase(Locale.ROOT);
+
+                int status = parsed.getStatusCode();
+                if (status == 401 || (status == 403 && findFirstToken(decodedUriLower, rawUriLower, AUTH_PATH_TOKENS) != null)) {
                     acc.authErrorLines.add(new IndexedLine(lineIdx, parsed));
-                } else if (parsed.getStatusCode() == 404) {
+                } else if (status == 404) {
                     acc.notFoundLines.add(new IndexedLine(lineIdx, parsed));
                 }
 
-                recordDirectRuleMatches(parsed, lineIdx, acc, suspiciousEvents);
+                recordDirectRuleMatches(parsed, lineIdx, rawUriLower, decodedUriLower, acc, suspiciousEvents);
             }
             lineIdx++;
         }
@@ -293,24 +280,6 @@ public class AccessLogParser {
         }
 
         return new ParseResult(totalLines, parsedLines, suspiciousLineCount, suspiciousEvents, summaries);
-    }
-
-    private static boolean isAuthFailure(ParsedLogLine line) {
-        int status = line.getStatusCode();
-        if (status == 401) {
-            return true;
-        }
-        if (status != 403) {
-            return false;
-        }
-        String rawUri = line.getRequestUri();
-        if (rawUri == null || rawUri.isEmpty()) {
-            return false;
-        }
-        String rawLower = rawUri.toLowerCase(Locale.ROOT);
-        String decoded = safeUrlDecode(rawUri);
-        String decodedLower = decoded.equals(rawUri) ? rawLower : decoded.toLowerCase(Locale.ROOT);
-        return findFirstToken(decodedLower, rawLower, AUTH_PATH_TOKENS) != null;
     }
 
     private static void emitSlidingWindowThresholdEvents(IpAccumulator acc,
@@ -342,6 +311,7 @@ public class AccessLogParser {
                     .thenComparingInt(il -> il.lineIndex));
 
             int left = 0;
+            int addedUpTo = -1;
             for (int right = 0; right < timed.size(); right++) {
                 LocalDateTime windowLimit = timed.get(right).line.getEventTime()
                         .minusMinutes(THRESHOLD_WINDOW_MINUTES);
@@ -353,9 +323,10 @@ public class AccessLogParser {
                     if (windowCount > maxBurst) {
                         maxBurst = windowCount;
                     }
-                    for (int k = left; k <= right; k++) {
+                    for (int k = Math.max(left, addedUpTo + 1); k <= right; k++) {
                         qualifyingIndices.add(timed.get(k).lineIndex);
                     }
+                    addedUpTo = right;
                 }
             }
         }
@@ -394,19 +365,19 @@ public class AccessLogParser {
 
     private static void recordDirectRuleMatches(ParsedLogLine line,
                                                 int lineIdx,
+                                                String rawUriLower,
+                                                String decodedUriLower,
                                                 IpAccumulator acc,
                                                 List<LogEvent> suspiciousEvents) {
-        String rawUri = line.getRequestUri();
-        String rawUriLower = rawUri == null ? "" : rawUri.toLowerCase(Locale.ROOT);
-        String decodedUri = safeUrlDecode(rawUri);
-        String decodedUriLower = decodedUri.equals(rawUri)
-                ? rawUriLower
-                : decodedUri.toLowerCase(Locale.ROOT);
+        String normDecodedUri = normalizeSpaces(decodedUriLower);
+        String normRawUri = decodedUriLower.equals(rawUriLower) ? normDecodedUri : normalizeSpaces(rawUriLower);
 
-        String decodedSqlNorm = normalizeSpaces(stripSqlComments(decodedUriLower));
+        String decodedSqlNorm = decodedUriLower.indexOf("/*") < 0
+                ? normDecodedUri
+                : normalizeSpaces(stripSqlComments(decodedUriLower));
         String rawSqlNorm = decodedUriLower.equals(rawUriLower)
                 ? decodedSqlNorm
-                : normalizeSpaces(stripSqlComments(rawUriLower));
+                : (rawUriLower.indexOf("/*") < 0 ? normRawUri : normalizeSpaces(stripSqlComments(rawUriLower)));
 
         String rawUa = line.getUserAgent() == null ? "" : line.getUserAgent();
         String uaLower = rawUa.toLowerCase(Locale.ROOT);
@@ -415,14 +386,16 @@ public class AccessLogParser {
         String uaNorm = normalizeSpaces(decodedUaLower);
 
         boolean matchedDirectPayload = false;
-        matchedDirectPayload |= recordMatchIfPresent(line, ATTACK_SQLI, "URI matched: ",
-                findFirstPattern(decodedSqlNorm, rawSqlNorm, SQLI_PATTERNS), acc, suspiciousEvents);
+        if (mayContainSqli(decodedSqlNorm) || (!rawSqlNorm.equals(decodedSqlNorm) && mayContainSqli(rawSqlNorm))) {
+            matchedDirectPayload |= recordMatchIfPresent(line, ATTACK_SQLI, "URI matched: ",
+                    findFirstPattern(decodedSqlNorm, rawSqlNorm, SQLI_PATTERNS), acc, suspiciousEvents);
+        }
         matchedDirectPayload |= recordMatchIfPresent(line, ATTACK_PATH_TRAVERSAL, "URI matched: ",
                 findFirstToken(decodedUriLower, rawUriLower, PATH_TRAVERSAL_TOKENS), acc, suspiciousEvents);
         matchedDirectPayload |= recordMatchIfPresent(line, ATTACK_XSS, "URI matched: ",
                 findFirstToken(decodedUriLower, rawUriLower, XSS_TOKENS), acc, suspiciousEvents);
 
-        String uriRceMatch = findCmdRceMatch(normalizeSpaces(decodedUriLower), normalizeSpaces(rawUriLower));
+        String uriRceMatch = findCmdRceMatch(normDecodedUri, normRawUri);
         if (uriRceMatch != null) {
             matchedDirectPayload |= recordMatchIfPresent(line, ATTACK_CMD_RCE, "URI matched: ",
                     uriRceMatch, acc, suspiciousEvents);
@@ -447,12 +420,26 @@ public class AccessLogParser {
         }
     }
 
+    private static boolean mayContainSqli(String s) {
+        return s.indexOf(' ') >= 0
+                || s.indexOf(';') >= 0
+                || s.indexOf('(') >= 0
+                || s.contains("information_schema");
+    }
+
+    private static boolean hasCmdChainSeparator(String s) {
+        return s != null && (s.indexOf(';') >= 0 || s.indexOf('|') >= 0 || s.indexOf('&') >= 0);
+    }
+
     private static String findCmdRceMatch(String primary, String secondary) {
         String token = findFirstToken(primary, secondary, CMD_RCE_TOKENS);
         if (token != null) {
             return token;
         }
-        return findSinglePattern(primary, secondary, CMD_CHAIN_PATTERN);
+        if (hasCmdChainSeparator(primary) || hasCmdChainSeparator(secondary)) {
+            return findSinglePattern(primary, secondary, CMD_CHAIN_PATTERN);
+        }
+        return null;
     }
 
     private static String findSensitiveFileMatch(String primary, String secondary) {
@@ -460,7 +447,11 @@ public class AccessLogParser {
         if (token != null) {
             return token;
         }
-        return findFirstPattern(primary, secondary, SENSITIVE_FILE_PATTERNS);
+        if ((primary != null && primary.indexOf('.') >= 0)
+                || (secondary != null && secondary.indexOf('.') >= 0)) {
+            return findFirstPattern(primary, secondary, SENSITIVE_FILE_PATTERNS);
+        }
+        return null;
     }
 
     private static boolean recordMatchIfPresent(ParsedLogLine line,
@@ -514,10 +505,6 @@ public class AccessLogParser {
         return null;
     }
 
-    /**
-     * Linear O(n) removal of inline SQL block comments ({@code /* ... *&#47;}) replaced with a single space,
-     * eliminating comment-based SQLi evasion without regex backtracking risk.
-     */
     static String stripSqlComments(String text) {
         if (text == null || text.isEmpty() || text.indexOf("/*") < 0) {
             return text == null ? "" : text;
@@ -534,7 +521,6 @@ public class AccessLogParser {
             sb.append(text, pos, open);
             int close = text.indexOf("*/", open + 2);
             if (close < 0) {
-                // Unclosed comment: keep remaining characters so trailing SQL keywords are still inspected
                 sb.append(' ').append(text, open + 2, len);
                 break;
             }
@@ -548,16 +534,45 @@ public class AccessLogParser {
         if (text == null || text.isEmpty()) {
             return "";
         }
-        if (text.indexOf("  ") < 0 && text.indexOf('\t') < 0 && text.indexOf('\n') < 0 && text.indexOf('\r') < 0) {
-            return text;
+        boolean needsCollapse = false;
+        boolean prevSpace = false;
+        for (int i = 0, len = text.length(); i < len; i++) {
+            char c = text.charAt(i);
+            if (c == ' ') {
+                if (prevSpace) {
+                    needsCollapse = true;
+                    break;
+                }
+                prevSpace = true;
+            } else if (c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\u000B') {
+                needsCollapse = true;
+                break;
+            } else {
+                prevSpace = false;
+            }
         }
-        return MULTI_SPACE_PATTERN.matcher(text).replaceAll(" ");
+        return needsCollapse ? MULTI_SPACE_PATTERN.matcher(text).replaceAll(" ") : text;
+    }
+
+    private static final class TimestampCache {
+        private String lastRaw;
+        private LocalDateTime lastParsed;
+
+        LocalDateTime parse(String timestamp) {
+            if (StringUtil.isBlank(timestamp)) {
+                return null;
+            }
+            if (timestamp.equals(lastRaw)) {
+                return lastParsed;
+            }
+            LocalDateTime parsed = parseTimestamp(timestamp);
+            lastRaw = timestamp;
+            lastParsed = parsed;
+            return parsed;
+        }
     }
 
     private static LocalDateTime parseTimestamp(String timestamp) {
-        if (StringUtil.isBlank(timestamp)) {
-            return null;
-        }
         String trimmed = timestamp.trim();
         try {
             return ZonedDateTime.parse(trimmed, LOG_TIME_FORMATTER)

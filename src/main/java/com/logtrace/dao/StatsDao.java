@@ -8,19 +8,21 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 public class StatsDao {
 
-    private static final String SUMMARY_COUNTS_SQL =
+    private static final String CASE_TOTALS_SQL =
+            "SELECT COUNT(*) AS total_cases, COALESCE(SUM(suspicious_events_count), 0) AS total_suspicious_events "
+                    + "FROM analysis_cases";
+
+    private static final String IP_AND_HIGH_RISK_SQL =
             "SELECT "
-                    + "(SELECT COUNT(*) FROM analysis_cases) AS total_cases, "
-                    + "(SELECT COALESCE(SUM(suspicious_events_count), 0) FROM analysis_cases) AS total_suspicious_events, "
                     + "(SELECT COUNT(*) FROM ("
-                    + "SELECT ip_address FROM ip_intel_cache WHERE source_apis <> 'INVALID_IP' "
+                    + "SELECT ip_address FROM ip_intel_cache "
                     + "UNION "
                     + "SELECT ip_address FROM case_ip_findings WHERE source_apis <> 'INVALID_IP'"
                     + ") AS tracked_ips) AS total_tracked_ips, "
@@ -30,22 +32,47 @@ public class StatsDao {
         DashboardStats stats = new DashboardStats();
 
         try (Connection conn = DataSourceProvider.getDataSource().getConnection()) {
-            populateSummaryCounts(conn, stats);
-            stats.setAttackTypeCounts(queryAttackTypeCounts(conn));
-            stats.setCountryCounts(queryTopCountryCounts(conn));
-            stats.setHourlyCounts(queryHourlyCounts(conn));
+            populateCaseTotals(conn, stats);
+            if (stats.getTotalCases() == 0) {
+                stats.setTotalTrackedIps(countCachedIps(conn));
+                stats.setHourlyCounts(JdbcHelper.emptyHourlyCounts());
+                stats.setRecentCases(Collections.emptyList());
+                return stats;
+            }
+
+            populateIpAndHighRiskCounts(conn, stats);
             stats.setRecentCases(queryRecentCases(conn));
+
+            if (stats.getTotalSuspiciousEvents() > 0) {
+                stats.setAttackTypeCounts(queryAttackTypeCounts(conn));
+                stats.setCountryCounts(queryTopCountryCounts(conn));
+                stats.setHourlyCounts(queryHourlyCounts(conn));
+            } else {
+                stats.setHourlyCounts(JdbcHelper.emptyHourlyCounts());
+            }
         }
 
         return stats;
     }
 
-    private static void populateSummaryCounts(Connection conn, DashboardStats stats) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(SUMMARY_COUNTS_SQL);
+    private static void populateCaseTotals(Connection conn, DashboardStats stats) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(CASE_TOTALS_SQL);
              ResultSet rs = ps.executeQuery()) {
             if (rs.next()) {
                 stats.setTotalCases(rs.getInt("total_cases"));
                 stats.setTotalSuspiciousEvents(rs.getLong("total_suspicious_events"));
+            }
+        }
+    }
+
+    private static int countCachedIps(Connection conn) throws SQLException {
+        return JdbcHelper.queryInt(conn, "SELECT COUNT(*) FROM ip_intel_cache", Collections.emptyList());
+    }
+
+    private static void populateIpAndHighRiskCounts(Connection conn, DashboardStats stats) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(IP_AND_HIGH_RISK_SQL);
+             ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) {
                 stats.setTotalTrackedIps(rs.getInt("total_tracked_ips"));
                 stats.setHighRiskFindingsCount(rs.getInt("high_risk_findings_count"));
             }
@@ -74,9 +101,7 @@ public class StatsDao {
                 + "WHERE is_private = 0 "
                 + "AND suspicious_requests > 0 "
                 + "AND country_code IS NOT NULL "
-                + "AND country_code <> '' "
                 + "AND country_code <> 'LO' "
-                + "AND source_apis <> 'INVALID_IP' "
                 + "GROUP BY country_code "
                 + "ORDER BY cnt DESC, country_code ASC "
                 + "LIMIT 8";
@@ -101,17 +126,10 @@ public class StatsDao {
     }
 
     private static List<AnalysisCase> queryRecentCases(Connection conn) throws SQLException {
-        List<AnalysisCase> cases = new ArrayList<>();
-        String sql = "SELECT " + AnalysisCaseDao.SELECT_COLUMNS
+        String sql = "SELECT " + AnalysisCaseDao.LIST_COLUMNS
                 + " FROM analysis_cases "
                 + "ORDER BY created_at DESC, case_id DESC "
                 + "LIMIT 5";
-        try (PreparedStatement ps = conn.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                cases.add(AnalysisCaseDao.mapRow(rs));
-            }
-        }
-        return cases;
+        return JdbcHelper.queryList(conn, sql, Collections.emptyList(), AnalysisCaseDao::mapListRow);
     }
 }

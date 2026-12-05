@@ -10,11 +10,7 @@ import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.Collections;
-import java.util.List;
-import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,29 +36,16 @@ public class IpLookupServlet extends HttpServlet {
         String selectedIp = StringUtil.trimToNull(req.getParameter("selectedIp"));
         int requestedPage = WebUtil.parsePositiveInt(req.getParameter("page"), 1);
 
+        String validatedCanonical = null;
         if (selectedIp != null) {
             try {
-                Optional<IpIntel> cachedOpt = threatEnrichmentService.getCachedIntel(selectedIp);
-                if (cachedOpt.isPresent()) {
-                    IpIntel selectedIntel = cachedOpt.get();
-                    req.setAttribute("selectedIpIntel", selectedIntel);
-                    req.setAttribute("selectedIpVerdict", ThreatGuide.explainIpIntel(selectedIntel));
-                    if (!StringUtil.isBlank(selectedIntel.getRawJson())) {
-                        req.setAttribute("selectedRawJsonPretty",
-                                ThreatEnrichmentService.prettyPrintJson(selectedIntel.getRawJson()));
-                    }
-                } else {
-                    req.setAttribute("uncachedSelectedIp", selectedIp);
-                }
+                validatedCanonical = ThreatEnrichmentService.validateSelectedIpOrThrow(selectedIp);
             } catch (IllegalArgumentException e) {
                 req.setAttribute("errorMessage", "유효한 IP 주소 형식이 아닙니다: " + selectedIp);
-            } catch (Exception e) {
-                LOG.warn("Failed to load cached IP {}: {}", selectedIp, e.getMessage());
-                req.setAttribute("errorMessage", "저장된 IP 평판 정보를 불러오는 중 오류가 발생했습니다.");
             }
         }
 
-        populateCachedIpPage(req, keyword, countryCode, sortBy, requestedPage, selectedIp);
+        populateCachedIpPage(req, keyword, countryCode, sortBy, requestedPage, selectedIp, validatedCanonical);
         req.getRequestDispatcher("/WEB-INF/views/ip-lookup.jsp").forward(req, resp);
     }
 
@@ -84,7 +67,7 @@ public class IpLookupServlet extends HttpServlet {
         try {
             IpIntel intel = threatEnrichmentService.lookupOrEnrich(ipAddress, forceRefresh);
             String resolvedIp = (intel != null && intel.getIpAddress() != null) ? intel.getIpAddress() : ipAddress;
-            String encodedIp = URLEncoder.encode(resolvedIp, StandardCharsets.UTF_8);
+            String encodedIp = StringUtil.urlEncode(resolvedIp);
             resp.sendRedirect(req.getContextPath() + "/ips?selectedIp=" + encodedIp
                     + (forceRefresh ? "&msg=refreshed" : ""));
         } catch (IllegalArgumentException e) {
@@ -101,19 +84,33 @@ public class IpLookupServlet extends HttpServlet {
             throws ServletException, IOException {
         resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
         req.setAttribute("errorMessage", errorMessage);
-        populateCachedIpPage(req, null, null, "recent", 1, ipInput);
+        populateCachedIpPage(req, null, null, "recent", 1, ipInput, null);
         req.getRequestDispatcher("/WEB-INF/views/ip-lookup.jsp").forward(req, resp);
     }
 
     private void populateCachedIpPage(HttpServletRequest req, String keyword, String countryCode,
-                                      String sortBy, int requestedPage, String selectedIp) {
+                                      String sortBy, int requestedPage, String selectedIp,
+                                      String validatedCanonical) {
         try {
-            int totalCachedIps = threatEnrichmentService.countCachedIps(keyword, countryCode);
-            int currentPage = WebUtil.applyPagination(req, requestedPage, DEFAULT_PAGE_SIZE, totalCachedIps);
-            List<IpIntel> cachedIps = threatEnrichmentService.listCachedIps(
-                    keyword, countryCode, sortBy, currentPage, DEFAULT_PAGE_SIZE);
-            req.setAttribute("cachedIps", cachedIps);
-            req.setAttribute("totalCachedIps", totalCachedIps);
+            ThreatEnrichmentService.CachedIpPage page = threatEnrichmentService.loadCachedIpPage(
+                    keyword, countryCode, sortBy, requestedPage, DEFAULT_PAGE_SIZE, validatedCanonical, selectedIp);
+            WebUtil.applyPagination(req, requestedPage, DEFAULT_PAGE_SIZE, page.totalCount());
+            req.setAttribute("cachedIps", page.items());
+            req.setAttribute("totalCachedIps", page.totalCount());
+
+            if (validatedCanonical != null) {
+                if (page.selectedIntel().isPresent()) {
+                    IpIntel selectedIntel = page.selectedIntel().get();
+                    req.setAttribute("selectedIpIntel", selectedIntel);
+                    req.setAttribute("selectedIpVerdict", ThreatGuide.explainIpIntel(selectedIntel));
+                    if (!StringUtil.isBlank(selectedIntel.getRawJson())) {
+                        req.setAttribute("selectedRawJsonPretty",
+                                ThreatEnrichmentService.prettyPrintJson(selectedIntel.getRawJson()));
+                    }
+                } else {
+                    req.setAttribute("uncachedSelectedIp", selectedIp);
+                }
+            }
         } catch (Exception e) {
             LOG.error("Failed to list cached IP intelligence", e);
             WebUtil.applyPagination(req, 1, DEFAULT_PAGE_SIZE, 0);
@@ -124,23 +121,16 @@ public class IpLookupServlet extends HttpServlet {
             }
         }
 
+        StringBuilder query = new StringBuilder();
+        WebUtil.appendQueryParam(query, "keyword", keyword);
+        WebUtil.appendQueryParam(query, "countryCode", countryCode);
+        WebUtil.appendQueryParamIfNotDefault(query, "sortBy", sortBy, "recent");
+        WebUtil.appendQueryParam(query, "selectedIp", selectedIp);
+
         req.setAttribute("keyword", StringUtil.nonNull(keyword));
         req.setAttribute("countryCode", StringUtil.nonNull(countryCode));
         req.setAttribute("sortBy", sortBy);
         req.setAttribute("selectedIp", StringUtil.nonNull(selectedIp));
-        req.setAttribute("ipsPageBaseUrl", buildPageBaseUrl(req.getContextPath(), keyword, countryCode, sortBy, selectedIp));
-    }
-
-    private static String buildPageBaseUrl(String contextPath, String keyword, String countryCode,
-                                           String sortBy, String selectedIp) {
-        StringBuilder query = new StringBuilder();
-        WebUtil.appendQueryParam(query, "keyword", keyword);
-        WebUtil.appendQueryParam(query, "countryCode", countryCode);
-        if (sortBy != null && !"recent".equalsIgnoreCase(sortBy)) {
-            WebUtil.appendQueryParam(query, "sortBy", sortBy);
-        }
-        WebUtil.appendQueryParam(query, "selectedIp", selectedIp);
-        String base = contextPath + "/ips";
-        return query.length() > 0 ? base + "?" + query : base;
+        req.setAttribute("ipsPageBaseUrl", WebUtil.buildBaseUrl(req.getContextPath(), "/ips", query));
     }
 }

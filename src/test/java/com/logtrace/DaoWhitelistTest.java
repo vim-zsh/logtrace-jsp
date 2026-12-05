@@ -4,7 +4,11 @@ import com.logtrace.dao.AnalysisCaseDao;
 import com.logtrace.dao.CaseIpFindingDao;
 import com.logtrace.dao.IpIntelCacheDao;
 import com.logtrace.dao.JdbcHelper;
+import com.logtrace.model.CaseIpFinding;
+import com.logtrace.model.EventFilter;
+import com.logtrace.model.FindingFilter;
 import com.logtrace.service.CaseAnalysisService;
+import com.logtrace.util.StringUtil;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -68,9 +72,32 @@ class DaoWhitelistTest {
     }
 
     @Test
-    void jdbcLikePatternEscapesWildcardsAndBackslashes() {
-        assertEquals("%\\%\\_\\%" + "%", JdbcHelper.likePattern("%_%"));
+    void jdbcLikePatternAndFilterNormalizationBehaveSafely() {
+        assertEquals("%\\%\\_\\%%", JdbcHelper.likePattern("%_%"));
         assertEquals("%a\\\\b\\_c\\%%", JdbcHelper.likePattern("a\\b_c%"));
         assertEquals("%%", JdbcHelper.likePattern(null));
+
+        assertEquals("KR", StringUtil.normalizeCountryCode(" kr "));
+        assertNull(StringUtil.normalizeCountryCode("none"));
+        assertNull(StringUtil.normalizeCountryCode("N/A"));
+
+        FindingFilter findingFilter = new FindingFilter();
+        assertTrue(findingFilter.isUnfiltered());
+        findingFilter.setRiskLevel("HIGH");
+        findingFilter.setKeyword("artikel");
+        assertFalse(findingFilter.isUnfiltered());
+
+        CaseIpFinding sampleFinding = new CaseIpFinding();
+        sampleFinding.setIpAddress("185.220.101.1");
+        sampleFinding.setOrgName("Artikel10 e.V.");
+        sampleFinding.setRiskLevel("HIGH");
+        assertTrue(findingFilter.matches(sampleFinding));
+        sampleFinding.setRiskLevel("LOW");
+        assertFalse(findingFilter.matches(sampleFinding));
+
+        EventFilter eventFilter = new EventFilter();
+        assertTrue(eventFilter.isUnfiltered());
+        eventFilter.setAttackType("SQLI");
+        assertFalse(eventFilter.isUnfiltered());
     }
 }

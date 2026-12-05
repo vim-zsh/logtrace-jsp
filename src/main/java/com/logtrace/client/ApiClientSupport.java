@@ -2,6 +2,7 @@ package com.logtrace.client;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -11,8 +12,9 @@ import com.logtrace.util.StringUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -21,19 +23,22 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
-/**
- * Shared HTTP client, Gson instance, and safe JSON extraction helpers for external API clients.
- */
 public final class ApiClientSupport {
 
     private static final Logger LOG = LoggerFactory.getLogger(ApiClientSupport.class);
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
     private static final Pattern SECRET_PARAM_PATTERN =
             Pattern.compile("(?i)(serviceKey|apiKey|key|token)=[^&\\s]+");
+    private static final int MAX_RESPONSE_BYTES = 256 * 1024;
+    private static final AtomicInteger HTTP_THREAD_SEQ = new AtomicInteger(1);
 
+    private static volatile ExecutorService httpExecutor;
     private static volatile HttpClient sharedHttpClient;
 
     private ApiClientSupport() {
@@ -49,10 +54,18 @@ public final class ApiClientSupport {
             synchronized (ApiClientSupport.class) {
                 client = sharedHttpClient;
                 if (client == null) {
-                    int timeout = Math.max(1, AppConfig.getApiTimeoutSeconds());
+                    int timeout = AppConfig.getApiTimeoutSeconds();
+                    ExecutorService exec = Executors.newCachedThreadPool(r -> {
+                        Thread t = new Thread(r, "LogTrace-Http-" + HTTP_THREAD_SEQ.getAndIncrement());
+                        t.setDaemon(true);
+                        t.setContextClassLoader(ClassLoader.getSystemClassLoader());
+                        return t;
+                    });
+                    httpExecutor = exec;
                     client = HttpClient.newBuilder()
                             .connectTimeout(Duration.ofSeconds(timeout))
                             .followRedirects(HttpClient.Redirect.NORMAL)
+                            .executor(exec)
                             .build();
                     sharedHttpClient = client;
                 }
@@ -61,16 +74,27 @@ public final class ApiClientSupport {
         return client;
     }
 
+    public static void shutdown() {
+        synchronized (ApiClientSupport.class) {
+            sharedHttpClient = null;
+            ExecutorService exec = httpExecutor;
+            httpExecutor = null;
+            if (exec != null && !exec.isShutdown()) {
+                exec.shutdownNow();
+            }
+        }
+    }
+
     public static CompletableFuture<Optional<String>> getJsonBodyAsync(String url,
                                                                        Map<String, String> headers,
                                                                        String apiName,
                                                                        String ipAddress,
                                                                        boolean quietOn404) {
-        int timeout = Math.max(1, AppConfig.getApiTimeoutSeconds());
+        int timeout = AppConfig.getApiTimeoutSeconds();
         try {
             HttpRequest request = buildGetRequest(url, headers, timeout);
             return sharedHttpClient()
-                    .sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+                    .sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
                     .orTimeout(timeout + 1L, TimeUnit.SECONDS)
                     .thenApply(resp -> extractBodyFromResponse(resp, apiName, ipAddress, quietOn404))
                     .exceptionally(ex -> {
@@ -102,13 +126,27 @@ public final class ApiClientSupport {
         return builder.build();
     }
 
-    private static Optional<String> extractBodyFromResponse(HttpResponse<String> response,
+    private static Optional<String> extractBodyFromResponse(HttpResponse<InputStream> response,
                                                             String apiName,
                                                             String ipAddress,
                                                             boolean quietOn404) {
         int status = response.statusCode();
-        if (status == 200) {
-            return Optional.ofNullable(response.body());
+        try (InputStream bodyStream = response.body()) {
+            if (status == 200) {
+                if (bodyStream == null) {
+                    return Optional.empty();
+                }
+                byte[] bytes = bodyStream.readNBytes(MAX_RESPONSE_BYTES + 1);
+                if (bytes.length > MAX_RESPONSE_BYTES) {
+                    LOG.warn("{} response exceeded {} bytes for {}; discarding.",
+                            apiName, MAX_RESPONSE_BYTES, ipAddress);
+                    return Optional.empty();
+                }
+                return Optional.of(new String(bytes, StandardCharsets.UTF_8));
+            }
+        } catch (IOException e) {
+            LOG.warn("{} failed while reading response body for {}: {}", apiName, ipAddress, e.getMessage());
+            return Optional.empty();
         }
         if (status == 404 && quietOn404) {
             LOG.debug("{} returned 404 for {}", apiName, ipAddress);
@@ -134,7 +172,7 @@ public final class ApiClientSupport {
     }
 
     public static String optString(JsonObject obj, String key) {
-        if (obj == null || key == null || !obj.has(key)) {
+        if (obj == null || key == null) {
             return null;
         }
         JsonElement el = obj.get(key);
@@ -146,7 +184,7 @@ public final class ApiClientSupport {
     }
 
     public static int optInt(JsonObject obj, String key, int defaultValue) {
-        if (obj == null || key == null || !obj.has(key)) {
+        if (obj == null || key == null) {
             return defaultValue;
         }
         JsonElement el = obj.get(key);
@@ -161,15 +199,23 @@ public final class ApiClientSupport {
     }
 
     public static JsonObject optObject(JsonObject obj, String key) {
-        if (obj == null || key == null || !obj.has(key)) {
+        if (obj == null || key == null) {
             return null;
         }
         JsonElement el = obj.get(key);
         return (el != null && el.isJsonObject()) ? el.getAsJsonObject() : null;
     }
 
+    public static JsonArray optArray(JsonObject obj, String key) {
+        if (obj == null || key == null) {
+            return null;
+        }
+        JsonElement el = obj.get(key);
+        return (el != null && el.isJsonArray()) ? el.getAsJsonArray() : null;
+    }
+
     public static String urlEncode(String value) {
-        return value == null ? "" : URLEncoder.encode(value, StandardCharsets.UTF_8);
+        return StringUtil.urlEncode(value);
     }
 
     public static String sanitizeUrlForLog(String url) {

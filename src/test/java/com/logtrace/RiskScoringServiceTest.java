@@ -29,29 +29,25 @@ class RiskScoringServiceTest {
 
     @Test
     void calibratesScannerUaAsScanBaseAndAwards2xxDirectPayloadBonus() {
-        // SCANNER_UA moved from 25pt direct payload to 15pt scan base (D-5)
         RiskScoringService.RiskResult scannerOnly = scoringService.score(
                 1, Set.of(AccessLogParser.ATTACK_SCANNER_UA), true, null);
-        assertEquals(17, scannerOnly.getSLog()); // 15 + 2 (no 2xx bonus for non-payload scan)
+        assertEquals(17, scannerOnly.getSLog());
 
-        // Direct payload blocked with 403 -> 25 + 2 = 27
         RiskScoringService.RiskResult blockedPayload = scoringService.score(
                 1, Set.of(AccessLogParser.ATTACK_SQLI), false, null);
         assertEquals(27, blockedPayload.getSLog());
 
-        // Direct payload answered with 2xx -> 25 + 2 + 5 = 32 (D-4)
         RiskScoringService.RiskResult acceptedPayload = scoringService.score(
                 1, Set.of(AccessLogParser.ATTACK_SQLI), true, null);
         assertEquals(32, acceptedPayload.getSLog());
 
-        // CMD_RCE is a direct payload attack (25pt base)
         RiskScoringService.RiskResult cmdRce = scoringService.score(
                 2, Set.of(AccessLogParser.ATTACK_CMD_RCE), true, null);
-        assertEquals(34, cmdRce.getSLog()); // 25 + 4 + 5
+        assertEquals(34, cmdRce.getSLog());
     }
 
     @Test
-    void enablingAbuseIpDbIsStrictlyMonotonicAcrossAllAttackCountsAndConfidences() {
+    void enablingAbuseIpDbNeverLowersScoreAcrossAttackCountsAndConfidences() {
         Set<String> oneType = Set.of(AccessLogParser.ATTACK_SQLI);
         Set<String> twoTypes = Set.of(AccessLogParser.ATTACK_SQLI, AccessLogParser.ATTACK_XSS);
         Set<String> threeTypes = Set.of(
@@ -72,9 +68,9 @@ class RiskScoringServiceTest {
                 RiskScoringService.RiskResult withKey = scoringService.score(5, types, withKeyIntel);
 
                 assertTrue(withKey.getSAbuse() >= withoutKey.getSAbuse(),
-                        "AbuseIPDB key must never lower S_abuse (F-4); confidence=" + confidence + ", types=" + types.size());
+                        "AbuseIPDB key should not lower S_abuse; confidence=" + confidence + ", types=" + types.size());
                 assertTrue(withKey.getScore() >= withoutKey.getScore(),
-                        "AbuseIPDB key must never lower total score (F-4)");
+                        "AbuseIPDB key should not lower total score");
             }
         }
 
@@ -146,8 +142,7 @@ class RiskScoringServiceTest {
     }
 
     @Test
-    void canonicalizesIpv6AndDetectsRfc5737TestNetsRfc2544AndInvalidIpMetadata() {
-        // D-6: IPv6 compressed and expanded forms map to one canonical cache key
+    void canonicalizesIpv6AndDetectsReservedRangesAndInvalidIpMetadata() {
         String compressed = ThreatEnrichmentService.canonicalizeIp("2001:db8::1");
         String expanded = ThreatEnrichmentService.canonicalizeIp("2001:0db8:0:0:0:0:0:1");
         String upper = ThreatEnrichmentService.canonicalizeIp("2001:DB8::1");
@@ -155,17 +150,16 @@ class RiskScoringServiceTest {
         assertEquals(expanded, upper);
         assertEquals("8.8.8.8", ThreatEnrichmentService.canonicalizeIp("::ffff:8.8.8.8"));
 
-        // D-6: RFC 1918, CGNAT, RFC 5737 TEST-NET-1/2/3, RFC 2544, IPv6 ULA & doc prefix
         assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("127.0.0.1"));
         assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("10.1.2.3"));
         assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("100.64.10.20"));
         assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("192.168.1.50"));
         assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("172.16.0.1"));
-        assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("192.0.2.15"));      // TEST-NET-1
-        assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("198.51.100.42"));   // TEST-NET-2
-        assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("203.0.113.99"));    // TEST-NET-3
-        assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("198.18.0.10"));     // RFC 2544
-        assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("198.19.255.254"));  // RFC 2544
+        assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("192.0.2.15"));
+        assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("198.51.100.42"));
+        assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("203.0.113.99"));
+        assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("198.18.0.10"));
+        assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("198.19.255.254"));
         assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("::1"));
         assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("fd00::1234"));
         assertTrue(ThreatEnrichmentService.isPrivateOrReservedIp("2001:db8::1"));
@@ -176,7 +170,6 @@ class RiskScoringServiceTest {
         assertFalse(ThreatEnrichmentService.isPrivateOrReservedIp("203.0.114.1"));
         assertFalse(ThreatEnrichmentService.isPrivateOrReservedIp("2606:4700:4700::1111"));
 
-        // F-8: Invalid IP must NOT set privateIp=true or Namibia countryCode="NA"
         IpIntel invalid = ThreatEnrichmentService.buildInvalidIpIntel("scanner-host.example");
         assertFalse(invalid.isPrivateIp());
         assertNull(invalid.getCountryCode());

@@ -1,5 +1,6 @@
 package com.logtrace.config;
 
+import com.logtrace.client.ApiClientSupport;
 import com.logtrace.service.CaseAnalysisService;
 import com.mysql.cj.jdbc.AbandonedConnectionCleanupThread;
 import jakarta.servlet.ServletContextEvent;
@@ -25,6 +26,7 @@ public class AppLifecycleListener implements ServletContextListener {
     @Override
     public void contextDestroyed(ServletContextEvent sce) {
         CaseAnalysisService.shutdownExecutor();
+        ApiClientSupport.shutdown();
         DataSourceProvider.close();
 
         try {

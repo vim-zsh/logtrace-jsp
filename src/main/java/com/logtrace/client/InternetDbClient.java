@@ -1,5 +1,6 @@
 package com.logtrace.client;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.logtrace.util.StringUtil;
@@ -11,9 +12,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
-/**
- * Shodan InternetDB Open JSON API client (GET https://internetdb.shodan.io/{ip}).
- */
 public class InternetDbClient {
 
     private static final String BASE_URL = "https://internetdb.shodan.io/";
@@ -23,7 +21,7 @@ public class InternetDbClient {
         if (StringUtil.isBlank(ipAddress)) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
-        String url = BASE_URL + ApiClientSupport.urlEncode(ipAddress.trim());
+        String url = BASE_URL + StringUtil.urlEncode(ipAddress.trim());
         return ApiClientSupport.getJsonBodyAsync(url, HEADERS, "InternetDB", ipAddress, true)
                 .thenApply(bodyOpt -> bodyOpt.flatMap(this::parseResponse));
     }
@@ -34,18 +32,18 @@ public class InternetDbClient {
             return Optional.empty();
         }
         JsonObject root = objOpt.get();
-        if (root.has("detail") && !root.has("ports") && !root.has("ip")) {
+        if (root.get("detail") != null && root.get("ports") == null && root.get("ip") == null) {
             return Optional.empty();
         }
 
         List<Integer> ports = new ArrayList<>();
-        if (root.has("ports") && root.get("ports").isJsonArray()) {
-            for (JsonElement el : root.getAsJsonArray("ports")) {
+        JsonArray portsArr = ApiClientSupport.optArray(root, "ports");
+        if (portsArr != null) {
+            for (JsonElement el : portsArr) {
                 if (el != null && el.isJsonPrimitive()) {
                     try {
                         ports.add(el.getAsInt());
                     } catch (NumberFormatException ignored) {
-                        // ignore non-numeric port
                     }
                 }
             }
@@ -60,13 +58,13 @@ public class InternetDbClient {
             portCsv.append(ports.get(i));
         }
 
-        int vulnsCount = (root.has("vulns") && root.get("vulns").isJsonArray())
-                ? root.getAsJsonArray("vulns").size()
-                : 0;
+        JsonArray vulnsArr = ApiClientSupport.optArray(root, "vulns");
+        int vulnsCount = vulnsArr != null ? vulnsArr.size() : 0;
 
         List<String> hostnames = new ArrayList<>();
-        if (root.has("hostnames") && root.get("hostnames").isJsonArray()) {
-            for (JsonElement el : root.getAsJsonArray("hostnames")) {
+        JsonArray hostArr = ApiClientSupport.optArray(root, "hostnames");
+        if (hostArr != null) {
+            for (JsonElement el : hostArr) {
                 if (el != null && el.isJsonPrimitive()) {
                     String host = el.getAsString().trim();
                     if (!host.isEmpty()) {
@@ -80,7 +78,8 @@ public class InternetDbClient {
                 StringUtil.truncate(portCsv.toString(), 255),
                 vulnsCount,
                 StringUtil.truncate(String.join(",", hostnames), 255),
-                json
+                json,
+                root
         ));
     }
 
@@ -89,12 +88,22 @@ public class InternetDbClient {
         private final int exposedVulnsCount;
         private final String hostnames;
         private final String rawJson;
+        private final JsonObject parsedJson;
 
         public InternetDbResult(String openPorts, int exposedVulnsCount, String hostnames, String rawJson) {
+            this(openPorts, exposedVulnsCount, hostnames, rawJson, null);
+        }
+
+        public InternetDbResult(String openPorts,
+                                int exposedVulnsCount,
+                                String hostnames,
+                                String rawJson,
+                                JsonObject parsedJson) {
             this.openPorts = openPorts == null ? "" : openPorts;
             this.exposedVulnsCount = Math.max(0, exposedVulnsCount);
             this.hostnames = hostnames == null ? "" : hostnames;
             this.rawJson = rawJson;
+            this.parsedJson = parsedJson;
         }
 
         public String getOpenPorts() {
@@ -111,6 +120,10 @@ public class InternetDbClient {
 
         public String getRawJson() {
             return rawJson;
+        }
+
+        public JsonObject getParsedJson() {
+            return parsedJson;
         }
     }
 }

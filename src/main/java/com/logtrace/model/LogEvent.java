@@ -2,7 +2,6 @@ package com.logtrace.model;
 
 public class LogEvent extends ParsedLogLine {
 
-    private Long eventId;
     private Long caseId;
     private String attackType;
     private String matchedRule;
@@ -22,14 +21,6 @@ public class LogEvent extends ParsedLogLine {
         event.setAttackType(attackType);
         event.setMatchedRule(matchedRule);
         return event;
-    }
-
-    public Long getEventId() {
-        return eventId;
-    }
-
-    public void setEventId(Long eventId) {
-        this.eventId = eventId;
     }
 
     public Long getCaseId() {

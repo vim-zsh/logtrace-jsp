@@ -114,9 +114,9 @@
             <div class="lt-kpi-sub">
                 <c:choose>
                     <c:when test="${analysisCase.matchedRulesCount > analysisCase.suspiciousEventsCount}">
-                        고유 의심 줄 수 (규칙 일치 <fmt:formatNumber value="${analysisCase.matchedRulesCount}" />건)
+                        의심 요청 줄 수 (규칙 일치 <fmt:formatNumber value="${analysisCase.matchedRulesCount}" />건)
                     </c:when>
-                    <c:otherwise>공격·탐색 패턴에 걸린 고유 요청 줄</c:otherwise>
+                    <c:otherwise>공격이나 탐색 패턴에 걸린 요청 줄</c:otherwise>
                 </c:choose>
             </div>
         </div>
@@ -222,7 +222,7 @@
             <input type="hidden" name="id" value="<c:out value='${analysisCase.caseId}' />">
             <lt:caseFilterInputs eventFilter="${eventFilter}" />
             <div class="flex-grow-1">
-                <label class="form-label small fw-medium mb-1" for="fKeyword">IP · 기관 · 메모 검색</label>
+                <label class="form-label small fw-medium mb-1" for="fKeyword">IP, 기관, 메모 검색</label>
                 <input type="text" class="form-control form-control-sm" id="fKeyword" name="keyword"
                        placeholder="IP 주소, 기관명, 포트, 메모" value="<c:out value='${findingFilter.keyword}' />">
             </div>
@@ -280,10 +280,10 @@
                 <table class="table table-hover lt-table lt-findings-table mb-0">
                     <thead>
                         <tr>
-                            <th>접속 IP · 소속</th>
+                            <th>접속 IP / 소속</th>
                             <th>주요 의심 행위</th>
-                            <th>위험도 · 판단 근거</th>
-                            <th>열린 포트 · 외부 신고</th>
+                            <th>위험도 / 판단 근거</th>
+                            <th>열린 포트 / 외부 신고</th>
                             <th>조치 기록</th>
                         </tr>
                     </thead>
@@ -292,7 +292,7 @@
                             <c:url var="ipDetailUrl" value="/ips">
                                 <c:param name="selectedIp" value="${f.ipAddress}" />
                             </c:url>
-                            <c:url var="ipParamFragment" value="">
+                            <c:url var="ipEventsUrl" value="/cases/detail?${exportFilterQuery}">
                                 <c:param name="eventIp" value="${f.ipAddress}" />
                             </c:url>
                             <tr>
@@ -301,7 +301,7 @@
                                         <c:choose>
                                             <c:when test="${f.invalidIp}">
                                                 <span class="lt-mono fw-semibold text-nowrap"><c:out value="${f.ipAddress}" /></span>
-                                                <span class="lt-pill lt-pill-neutral">비IP 문자열</span>
+                                                <span class="lt-pill lt-pill-neutral">IP 형식 아님</span>
                                             </c:when>
                                             <c:when test="${f.privateIp}">
                                                 <a href="${ipDetailUrl}" class="lt-mono fw-semibold text-decoration-none text-nowrap">
@@ -350,9 +350,7 @@
                                         </c:when>
                                         <c:otherwise>
                                             <div class="mb-1">
-                                                <span class="lt-pill lt-pill-safe">
-                                                    <span class="lt-dot" aria-hidden="true"></span>정상 접속
-                                                </span>
+                                                <lt:riskPill level="CLEAN" label="정상 접속" />
                                             </div>
                                         </c:otherwise>
                                     </c:choose>
@@ -428,7 +426,7 @@
                                                placeholder="조치 근거 메모" value="<c:out value='${f.analystNote}' />">
                                     </form>
                                     <div class="mt-1">
-                                        <a href="${ctx}/cases/detail?<c:out value='${exportFilterQuery}' />&amp;<c:out value='${fn:substringAfter(ipParamFragment, "?")}' />#events-section" class="small text-decoration-none">
+                                        <a href="<c:out value='${ipEventsUrl}' />#events-section" class="small text-decoration-none">
                                             상세 로그 보기 &rarr;
                                         </a>
                                     </div>
@@ -460,7 +458,7 @@
             <lt:caseFilterInputs findingFilter="${findingFilter}" />
 
             <div class="col-md-4">
-                <label class="form-label small fw-medium mb-1" for="eKeyword">요청 주소 · 도구 · 원본 검색</label>
+                <label class="form-label small fw-medium mb-1" for="eKeyword">요청 주소, 도구, 원본 검색</label>
                 <input type="text" class="form-control form-control-sm" id="eKeyword" name="eventKeyword"
                        placeholder="예: /admin, /etc/passwd, sqlmap" value="<c:out value='${eventFilter.keyword}' />">
             </div>
@@ -495,7 +493,7 @@
                         <tr>
                             <th>시각</th>
                             <th>접속 IP</th>
-                            <th>탐지된 위험 유형 · 근거</th>
+                            <th>탐지된 위험 유형 / 근거</th>
                             <th>요청 경로</th>
                             <th class="text-end">응답 코드</th>
                         </tr>

@@ -50,16 +50,22 @@ public final class DataSourceProvider {
         config.setPassword(AppConfig.getDbPassword());
         config.setPoolName("LogTraceHikariPool");
         config.setMaximumPoolSize(8);
-        config.setMinimumIdle(1);
+        config.setMinimumIdle(2);
         config.setConnectionTimeout(5000);
         config.setIdleTimeout(180000);
         config.setMaxLifetime(600000);
         config.setKeepaliveTime(60000);
         config.addDataSourceProperty("cachePrepStmts", "true");
-        config.addDataSourceProperty("prepStmtCacheSize", "128");
+        config.addDataSourceProperty("prepStmtCacheSize", "250");
         config.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
         config.addDataSourceProperty("useServerPrepStmts", "true");
         config.addDataSourceProperty("rewriteBatchedStatements", "true");
+        config.addDataSourceProperty("useLocalSessionState", "true");
+        config.addDataSourceProperty("useLocalTransactionState", "true");
+        config.addDataSourceProperty("elideSetAutoCommits", "true");
+        config.addDataSourceProperty("cacheResultSetMetadata", "true");
+        config.addDataSourceProperty("cacheServerConfiguration", "true");
+        config.addDataSourceProperty("maintainTimeStats", "false");
         LOG.info("Initializing HikariCP pool for {}", jdbcUrl);
         try {
             return new HikariDataSource(config);

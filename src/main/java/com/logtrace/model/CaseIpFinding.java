@@ -1,6 +1,5 @@
 package com.logtrace.model;
 
-import com.logtrace.util.DateTimeUtil;
 import com.logtrace.util.StringUtil;
 
 import java.time.LocalDateTime;
@@ -278,18 +277,10 @@ public class CaseIpFinding {
     }
 
     public boolean isAbuseChecked() {
-        return StringUtil.containsCsvTokenIgnoreCase(sourceApis, "ABUSEIPDB");
+        return IpIntel.isAbuseCheckedSource(sourceApis);
     }
 
     public boolean isInvalidIp() {
-        return "INVALID_IP".equalsIgnoreCase(StringUtil.trimToEmpty(sourceApis));
-    }
-
-    public String getFirstSeenAtFormatted() {
-        return DateTimeUtil.formatDateTime(firstSeenAt);
-    }
-
-    public String getLastSeenAtFormatted() {
-        return DateTimeUtil.formatDateTime(lastSeenAt);
+        return IpIntel.isInvalidIpSource(sourceApis);
     }
 }

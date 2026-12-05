@@ -14,10 +14,6 @@ import java.util.Properties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Loads configuration once at startup from {@code config.example.properties}, optional external
- * {@code config.properties} (excluded from WAR packaging), and environment variable overrides.
- */
 public final class AppConfig {
 
     private static final Logger LOG = LoggerFactory.getLogger(AppConfig.class);
@@ -48,12 +44,12 @@ public final class AppConfig {
         KISA_WHOIS_API_KEY = resolveString(
                 props, "kisa.whois.api.key", "", "KISA_DATA_GO_KR_SERVICE_KEY", "KISA_WHOIS_API_KEY");
         ABUSEIPDB_API_KEY = resolveString(props, "abuseipdb.api.key", "", "ABUSEIPDB_API_KEY");
-        API_TIMEOUT_SECONDS = resolveInt(
-                props, "api.timeout.seconds", DEFAULT_API_TIMEOUT_SECONDS, "LOGTRACE_API_TIMEOUT_SECONDS");
-        CACHE_TTL_HOURS = resolveInt(
-                props, "cache.ttl.hours", DEFAULT_CACHE_TTL_HOURS, "LOGTRACE_CACHE_TTL_HOURS");
-        ENRICHMENT_MAX_IPS = resolveInt(
-                props, "enrichment.max.ips", DEFAULT_ENRICHMENT_MAX_IPS, "LOGTRACE_ENRICHMENT_MAX_IPS");
+        API_TIMEOUT_SECONDS = Math.max(1, resolveInt(
+                props, "api.timeout.seconds", DEFAULT_API_TIMEOUT_SECONDS, "LOGTRACE_API_TIMEOUT_SECONDS"));
+        CACHE_TTL_HOURS = Math.max(1, resolveInt(
+                props, "cache.ttl.hours", DEFAULT_CACHE_TTL_HOURS, "LOGTRACE_CACHE_TTL_HOURS"));
+        ENRICHMENT_MAX_IPS = Math.max(0, resolveInt(
+                props, "enrichment.max.ips", DEFAULT_ENRICHMENT_MAX_IPS, "LOGTRACE_ENRICHMENT_MAX_IPS"));
     }
 
     private AppConfig() {
@@ -115,9 +111,6 @@ public final class AppConfig {
     }
 
     private static boolean loadResource(ClassLoader cl, String resourceName, Properties target, boolean logLoaded) {
-        if (cl == null) {
-            return false;
-        }
         try (InputStream is = cl.getResourceAsStream(resourceName)) {
             if (is == null) {
                 return false;
@@ -136,12 +129,10 @@ public final class AppConfig {
     }
 
     private static String resolveString(Properties props, String propKey, String defaultValue, String... envKeys) {
-        if (envKeys != null) {
-            for (String envKey : envKeys) {
-                String envVal = System.getenv(envKey);
-                if (!StringUtil.isBlank(envVal)) {
-                    return envVal.trim();
-                }
+        for (String envKey : envKeys) {
+            String envVal = System.getenv(envKey);
+            if (!StringUtil.isBlank(envVal)) {
+                return envVal.trim();
             }
         }
         String propVal = props.getProperty(propKey);

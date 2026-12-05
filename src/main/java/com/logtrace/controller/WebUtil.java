@@ -1,15 +1,15 @@
 package com.logtrace.controller;
 
-import com.logtrace.client.ApiClientSupport;
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.logtrace.util.StringUtil;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -17,6 +17,7 @@ final class WebUtil {
 
     static final List<String> HOURLY_LABELS = buildHourlyLabels();
     static final int DEFAULT_PAGE_WINDOW = 5;
+    private static final Gson SCRIPT_GSON = new GsonBuilder().disableHtmlEscaping().create();
 
     private WebUtil() {
     }
@@ -38,8 +39,15 @@ final class WebUtil {
         return values;
     }
 
+    static String buildHourlyChartJson(Map<Integer, Long> hourlyStats) {
+        Map<String, Object> payload = new LinkedHashMap<>(2);
+        payload.put("labels", HOURLY_LABELS);
+        payload.put("values", buildHourlyValues(hourlyStats));
+        return toSafeScriptJson(payload);
+    }
+
     static String toSafeScriptJson(Object payload) {
-        return ApiClientSupport.gson().toJson(payload).replace("</", "<\\/").replace("<", "\\u003c");
+        return SCRIPT_GSON.toJson(payload).replace("</", "<\\/").replace("<", "\\u003c");
     }
 
     static void forwardError(HttpServletRequest req, HttpServletResponse resp, int status, String message)
@@ -82,7 +90,19 @@ final class WebUtil {
         if (query.length() > 0) {
             query.append('&');
         }
-        query.append(name).append('=').append(URLEncoder.encode(value, StandardCharsets.UTF_8));
+        query.append(name).append('=').append(StringUtil.urlEncode(value));
+    }
+
+    static void appendQueryParamIfNotDefault(StringBuilder query, String name, String rawValue, String defaultValue) {
+        String value = StringUtil.trimToNull(rawValue);
+        if (value != null && !value.equalsIgnoreCase(defaultValue)) {
+            appendQueryParam(query, name, value);
+        }
+    }
+
+    static String buildBaseUrl(String contextPath, String servletPath, StringBuilder query) {
+        String base = StringUtil.nonNull(contextPath) + servletPath;
+        return (query != null && query.length() > 0) ? base + "?" + query : base;
     }
 
     static int applyPagination(HttpServletRequest req, int requestedPage, int pageSize, int totalItems) {

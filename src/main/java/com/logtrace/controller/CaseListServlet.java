@@ -1,6 +1,5 @@
 package com.logtrace.controller;
 
-import com.logtrace.model.AnalysisCase;
 import com.logtrace.service.CaseAnalysisService;
 import com.logtrace.util.StringUtil;
 import jakarta.servlet.ServletException;
@@ -9,7 +8,6 @@ import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,17 +33,21 @@ public class CaseListServlet extends HttpServlet {
         int requestedPage = WebUtil.parsePositiveInt(req.getParameter("page"), 1);
 
         try {
-            int totalCases = caseAnalysisService.countCases(keyword, status);
-            int currentPage = WebUtil.applyPagination(req, requestedPage, DEFAULT_PAGE_SIZE, totalCases);
-            List<AnalysisCase> cases = caseAnalysisService.listCases(
-                    keyword, status, sortBy, currentPage, DEFAULT_PAGE_SIZE);
+            CaseAnalysisService.CasePage page = caseAnalysisService.loadCasePage(
+                    keyword, status, sortBy, requestedPage, DEFAULT_PAGE_SIZE);
+            WebUtil.applyPagination(req, requestedPage, DEFAULT_PAGE_SIZE, page.totalCases());
 
-            req.setAttribute("cases", cases);
-            req.setAttribute("totalCases", totalCases);
+            StringBuilder query = new StringBuilder();
+            WebUtil.appendQueryParam(query, "keyword", keyword);
+            WebUtil.appendQueryParam(query, "status", status);
+            WebUtil.appendQueryParamIfNotDefault(query, "sortBy", sortBy, "newest");
+
+            req.setAttribute("cases", page.cases());
+            req.setAttribute("totalCases", page.totalCases());
             req.setAttribute("keyword", StringUtil.nonNull(keyword));
             req.setAttribute("status", StringUtil.nonNull(status));
             req.setAttribute("sortBy", sortBy);
-            req.setAttribute("casesPageBaseUrl", buildPageBaseUrl(req.getContextPath(), keyword, status, sortBy));
+            req.setAttribute("casesPageBaseUrl", WebUtil.buildBaseUrl(req.getContextPath(), "/cases", query));
             req.getRequestDispatcher("/WEB-INF/views/case-list.jsp").forward(req, resp);
         } catch (Exception e) {
             LOG.error("Failed to list analysis cases", e);
@@ -80,16 +82,5 @@ public class CaseListServlet extends HttpServlet {
             WebUtil.forwardError(req, resp, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
                     "점검 기록을 삭제하는 중 오류가 발생했습니다.");
         }
-    }
-
-    private static String buildPageBaseUrl(String contextPath, String keyword, String status, String sortBy) {
-        StringBuilder query = new StringBuilder();
-        WebUtil.appendQueryParam(query, "keyword", keyword);
-        WebUtil.appendQueryParam(query, "status", status);
-        if (sortBy != null && !"newest".equalsIgnoreCase(sortBy)) {
-            WebUtil.appendQueryParam(query, "sortBy", sortBy);
-        }
-        String base = contextPath + "/cases";
-        return query.length() > 0 ? base + "?" + query : base;
     }
 }

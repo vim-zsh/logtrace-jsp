@@ -55,12 +55,12 @@ public final class ThreatGuide {
         ));
         map.put(AccessLogParser.ATTACK_SCANNER_UA, new AttackMeta(
                 "자동 취약점 스캐너 탐지",
-                "sqlmap·Nikto 같은 자동화 점검 도구로 서버 약점을 한꺼번에 훑은 흔적입니다.",
+                "sqlmap이나 Nikto 같은 자동화 점검 도구로 서버 약점을 한꺼번에 훑은 흔적입니다.",
                 "반복 접속이 이어지면 해당 공인 IP를 방화벽 차단 후보로 등록해 두세요."
         ));
         map.put(AccessLogParser.ATTACK_BRUTE_FORCE_AUTH, new AttackMeta(
                 "로그인 반복 대입 시도",
-                "로그인·관리자 경로에서 10분 이내에 인증 실패(401·403)가 5회 이상 집중된 계정 탈취 시도입니다.",
+                "로그인이나 관리자 경로에서 10분 이내에 인증 실패(401, 403)가 5회 이상 집중된 계정 탈취 시도입니다.",
                 "로그인 실패 횟수 제한(계정 잠금)과 관리자 비밀번호 강도를 점검하세요."
         ));
         map.put(AccessLogParser.ATTACK_SENSITIVE_FILE_SCAN, new AttackMeta(
@@ -196,7 +196,7 @@ public final class ThreatGuide {
                     targetPhrase + "가 확인되었습니다",
                     "전체 " + analysisCase.getTotalLines() + "줄 중 " + attackPhrase
                             + "의심 요청 " + totalEvents + "건이 탐지되었습니다." + privateNote,
-                    "아래 IP 표에서 고위험 항목을 '차단 후보'로 지정하거나 방화벽 차단 목록(Nginx·UFW)을 내려받으세요."
+                    "아래 IP 표에서 고위험 항목을 '차단 후보'로 지정하거나 방화벽 차단 목록(Nginx, UFW)을 내려받으세요."
             );
         }
 
@@ -247,9 +247,9 @@ public final class ThreatGuide {
         if (ThreatEnrichmentService.SOURCE_INVALID_IP.equalsIgnoreCase(sourceApis) || intel.isInvalidIp()) {
             return new Verdict(
                     LEVEL_LOW,
-                    "비IP 문자열",
+                    "IP 형식 아님",
                     "표준 IP 주소 형식이 아닌 호스트명 또는 잘못된 값입니다",
-                    "외부 위협 조회는 표준 IPv4·IPv6 주소에서만 동작합니다.",
+                    "외부 위협 조회는 표준 IPv4나 IPv6 주소에서만 동작합니다.",
                     "웹 서버 로그 설정이 IP 대신 도메인명을 기록하고 있는지 확인하세요."
             );
         }
@@ -339,7 +339,7 @@ public final class ThreatGuide {
                 LEVEL_CLEAN,
                 "특이 이력 없음",
                 "노출된 고위험 포트나 알려진 취약점이 없는 공인 IP입니다",
-                orgLabel + "공개 인프라(InternetDB·RDAP) 조회에서 위험 신호가 없으며, 외부 악성 신고 이력(AbuseIPDB)은 미조회(API 키 미설정) 상태입니다.",
+                orgLabel + "공개 인프라(InternetDB, RDAP) 조회에서 위험 신호가 없고 외부 악성 신고 이력(AbuseIPDB)은 미조회(API 키 미설정) 상태입니다.",
                 "인프라 기준 특이점이 없습니다. 로그에서 반복 공격이 없는 한 차단할 필요가 없습니다."
         );
     }

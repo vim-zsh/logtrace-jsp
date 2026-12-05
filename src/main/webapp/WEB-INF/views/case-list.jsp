@@ -24,7 +24,7 @@
     <div class="lt-card-body">
         <form method="get" action="${ctx}/cases" class="row g-2 align-items-end">
             <div class="col-md-5">
-                <label for="keyword" class="form-label small fw-semibold mb-1">제목·파일명·메모 검색</label>
+                <label for="keyword" class="form-label small fw-semibold mb-1">제목, 파일명, 메모 검색</label>
                 <input type="text" class="form-control form-control-sm" id="keyword" name="keyword"
                        placeholder="점검 이름이나 파일명을 입력하세요" value="<c:out value='${keyword}' />">
             </div>
@@ -98,14 +98,11 @@
                                 <td class="text-end lt-tabular">
                                     <c:choose>
                                         <c:when test="${cItem.highRiskIpsCount > 0}">
-                                            <span class="lt-pill lt-pill-high">
-                                                <span class="lt-dot" aria-hidden="true"></span>위험 IP <fmt:formatNumber value="${cItem.highRiskIpsCount}" />개
-                                            </span>
+                                            <fmt:formatNumber value="${cItem.highRiskIpsCount}" var="fmtCaseHigh" />
+                                            <lt:riskPill level="HIGH" label="위험 IP ${fmtCaseHigh}개" />
                                         </c:when>
                                         <c:otherwise>
-                                            <span class="lt-pill lt-pill-safe">
-                                                <span class="lt-dot" aria-hidden="true"></span>위험 IP 없음
-                                            </span>
+                                            <lt:riskPill level="CLEAN" label="위험 IP 없음" />
                                         </c:otherwise>
                                     </c:choose>
                                 </td>

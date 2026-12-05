@@ -8,10 +8,6 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 
-/**
- * KISA WHOIS Open JSON API client over HTTPS via Public Data Portal
- * ({@code https://apis.data.go.kr/B551505/whois/ip_address}).
- */
 public class KisaWhoisClient {
 
     public static final String BASE_URL = "https://apis.data.go.kr/B551505/whois/ip_address";
@@ -19,6 +15,7 @@ public class KisaWhoisClient {
     private static final Pattern PERCENT_ENCODED_PATTERN = Pattern.compile("%[0-9a-fA-F]{2}");
     private static final String[] LANG_KEYS = {"korean", "english"};
     private static final String[] BLOCK_KEYS = {"PI", "ISP", "user"};
+    private static final String[] IP_FAMILY_KEYS = {"ipv4", "ipv6"};
 
     public CompletableFuture<Optional<KisaWhoisResult>> lookupAsync(String ipAddress, String serviceKey) {
         if (StringUtil.isBlank(ipAddress) || StringUtil.isBlank(serviceKey)) {
@@ -33,10 +30,10 @@ public class KisaWhoisClient {
         String trimmedKey = StringUtil.trimToEmpty(serviceKey);
         String encodedKey = PERCENT_ENCODED_PATTERN.matcher(trimmedKey).find()
                 ? trimmedKey
-                : ApiClientSupport.urlEncode(trimmedKey);
+                : StringUtil.urlEncode(trimmedKey);
         return BASE_URL
                 + "?serviceKey=" + encodedKey
-                + "&query=" + ApiClientSupport.urlEncode(StringUtil.trimToEmpty(ipAddress))
+                + "&query=" + StringUtil.urlEncode(StringUtil.trimToEmpty(ipAddress))
                 + "&answer=json";
     }
 
@@ -45,8 +42,9 @@ public class KisaWhoisClient {
         if (objOpt.isEmpty()) {
             return Optional.empty();
         }
-        JsonObject whois = unwrapWhoisObject(objOpt.get());
-        if (whois == null || (whois.has("error") && !whois.has("countryCode"))) {
+        JsonObject root = objOpt.get();
+        JsonObject whois = unwrapWhoisObject(root);
+        if (whois == null || (whois.get("error") != null && whois.get("countryCode") == null)) {
             return Optional.empty();
         }
 
@@ -64,7 +62,11 @@ public class KisaWhoisClient {
             networkRange = StringUtil.firstNonBlank(networkRange, extractRange(directNetinfo));
         }
 
+        outer:
         for (String lang : LANG_KEYS) {
+            if (orgName != null && networkRange != null) {
+                break;
+            }
             JsonObject langObj = ApiClientSupport.optObject(whois, lang);
             if (langObj == null) {
                 continue;
@@ -72,7 +74,7 @@ public class KisaWhoisClient {
             for (String block : BLOCK_KEYS) {
                 JsonObject blockObj = ApiClientSupport.optObject(langObj, block);
                 JsonObject netinfo = ApiClientSupport.optObject(blockObj, "netinfo");
-                if (netinfo == null && blockObj != null && blockObj.has("orgName")) {
+                if (netinfo == null && blockObj != null && blockObj.get("orgName") != null) {
                     netinfo = blockObj;
                 }
                 if (netinfo != null) {
@@ -82,6 +84,9 @@ public class KisaWhoisClient {
                             ApiClientSupport.optString(netinfo, "servName")
                     );
                     networkRange = StringUtil.firstNonBlank(networkRange, extractRange(netinfo));
+                    if (orgName != null && networkRange != null) {
+                        break outer;
+                    }
                 }
             }
         }
@@ -96,7 +101,8 @@ public class KisaWhoisClient {
                 countryCode,
                 StringUtil.truncate(orgName, 200),
                 StringUtil.truncate(networkRange, 100),
-                json
+                json,
+                root
         ));
     }
 
@@ -107,7 +113,7 @@ public class KisaWhoisClient {
         }
         JsonObject response = ApiClientSupport.optObject(root, "response");
         if (response == null) {
-            return root.has("countryCode") ? root : null;
+            return root.get("countryCode") != null ? root : null;
         }
         JsonObject responseWhois = ApiClientSupport.optObject(response, "whois");
         if (responseWhois != null) {
@@ -124,10 +130,10 @@ public class KisaWhoisClient {
                     ApiClientSupport.optString(result, "resultCode")
             );
             if (resultCode != null && !resultCode.startsWith("100") && !"00".equals(resultCode)
-                    && !response.has("countryCode") && !result.has("countryCode")) {
+                    && response.get("countryCode") == null && result.get("countryCode") == null) {
                 return null;
             }
-            if (result.has("countryCode") || result.has("korean") || result.has("netinfo")) {
+            if (result.get("countryCode") != null || result.get("korean") != null || result.get("netinfo") != null) {
                 return result;
             }
         }
@@ -137,15 +143,15 @@ public class KisaWhoisClient {
             if (bodyWhois != null) {
                 return bodyWhois;
             }
-            if (body.has("countryCode") || body.has("korean") || body.has("netinfo")) {
+            if (body.get("countryCode") != null || body.get("korean") != null || body.get("netinfo") != null) {
                 return body;
             }
         }
-        return response.has("countryCode") ? response : null;
+        return response.get("countryCode") != null ? response : null;
     }
 
     private static String extractRange(JsonObject netinfo) {
-        for (String family : new String[]{"ipv4", "ipv6"}) {
+        for (String family : IP_FAMILY_KEYS) {
             JsonObject familyBlock = ApiClientSupport.optObject(netinfo, family);
             if (familyBlock != null) {
                 String start = ApiClientSupport.optString(familyBlock, "startAddress");
@@ -172,12 +178,22 @@ public class KisaWhoisClient {
         private final String orgName;
         private final String networkRange;
         private final String rawJson;
+        private final JsonObject parsedJson;
 
         public KisaWhoisResult(String countryCode, String orgName, String networkRange, String rawJson) {
+            this(countryCode, orgName, networkRange, rawJson, null);
+        }
+
+        public KisaWhoisResult(String countryCode,
+                               String orgName,
+                               String networkRange,
+                               String rawJson,
+                               JsonObject parsedJson) {
             this.countryCode = countryCode;
             this.orgName = orgName;
             this.networkRange = networkRange;
             this.rawJson = rawJson;
+            this.parsedJson = parsedJson;
         }
 
         public String getCountryCode() {
@@ -194,6 +210,10 @@ public class KisaWhoisClient {
 
         public String getRawJson() {
             return rawJson;
+        }
+
+        public JsonObject getParsedJson() {
+            return parsedJson;
         }
     }
 }

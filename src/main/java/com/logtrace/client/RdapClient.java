@@ -10,19 +10,17 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
-/**
- * RDAP IP lookup Open JSON API client (GET https://rdap.org/ip/{ip}, follows redirects).
- */
 public class RdapClient {
 
     private static final String BASE_URL = "https://rdap.org/ip/";
     private static final Map<String, String> HEADERS = Map.of("Accept", "application/rdap+json, application/json");
+    private static final int MAX_ENTITY_DEPTH = 4;
 
     public CompletableFuture<Optional<RdapResult>> lookupAsync(String ipAddress) {
         if (StringUtil.isBlank(ipAddress)) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
-        String url = BASE_URL + ApiClientSupport.urlEncode(ipAddress.trim());
+        String url = BASE_URL + StringUtil.urlEncode(ipAddress.trim());
         return ApiClientSupport.getJsonBodyAsync(url, HEADERS, "RDAP", ipAddress, false)
                 .thenApply(bodyOpt -> bodyOpt.flatMap(this::parseResponse));
     }
@@ -42,7 +40,7 @@ public class RdapClient {
                 : extractCidrFallback(root);
 
         String orgName = StringUtil.firstNonBlank(
-                extractOrgFromEntities(root),
+                extractOrgFromEntities(root, 0),
                 ApiClientSupport.optString(root, "name")
         );
 
@@ -60,8 +58,9 @@ public class RdapClient {
     }
 
     private static String extractCidrFallback(JsonObject root) {
-        if (root.has("cidr0_cidrs") && root.get("cidr0_cidrs").isJsonArray()) {
-            for (JsonElement el : root.getAsJsonArray("cidr0_cidrs")) {
+        JsonArray cidrs = ApiClientSupport.optArray(root, "cidr0_cidrs");
+        if (cidrs != null) {
+            for (JsonElement el : cidrs) {
                 if (el != null && el.isJsonObject()) {
                     JsonObject c = el.getAsJsonObject();
                     String prefix = StringUtil.firstNonBlank(
@@ -78,12 +77,16 @@ public class RdapClient {
         return ApiClientSupport.optString(root, "handle");
     }
 
-    private static String extractOrgFromEntities(JsonObject root) {
-        if (!root.has("entities") || !root.get("entities").isJsonArray()) {
+    private static String extractOrgFromEntities(JsonObject root, int depth) {
+        if (depth > MAX_ENTITY_DEPTH) {
+            return null;
+        }
+        JsonArray entities = ApiClientSupport.optArray(root, "entities");
+        if (entities == null) {
             return null;
         }
         String fallback = null;
-        for (JsonElement el : root.getAsJsonArray("entities")) {
+        for (JsonElement el : entities) {
             if (el == null || !el.isJsonObject()) {
                 continue;
             }
@@ -91,7 +94,7 @@ public class RdapClient {
             String fn = StringUtil.firstNonBlank(
                     extractVcardField(entity, "fn"),
                     extractVcardField(entity, "org"),
-                    extractOrgFromEntities(entity)
+                    extractOrgFromEntities(entity, depth + 1)
             );
             if (fn != null) {
                 if (hasPreferredRole(entity)) {
@@ -106,10 +109,11 @@ public class RdapClient {
     }
 
     private static boolean hasPreferredRole(JsonObject entity) {
-        if (!entity.has("roles") || !entity.get("roles").isJsonArray()) {
+        JsonArray roles = ApiClientSupport.optArray(entity, "roles");
+        if (roles == null) {
             return false;
         }
-        for (JsonElement roleEl : entity.getAsJsonArray("roles")) {
+        for (JsonElement roleEl : roles) {
             if (roleEl != null && roleEl.isJsonPrimitive()) {
                 String role = roleEl.getAsString().toLowerCase(Locale.ROOT);
                 if ("registrant".equals(role) || "administrative".equals(role)) {
@@ -121,11 +125,8 @@ public class RdapClient {
     }
 
     private static String extractVcardField(JsonObject entity, String fieldName) {
-        if (!entity.has("vcardArray") || !entity.get("vcardArray").isJsonArray()) {
-            return null;
-        }
-        JsonArray vcardArray = entity.getAsJsonArray("vcardArray");
-        if (vcardArray.size() < 2 || !vcardArray.get(1).isJsonArray()) {
+        JsonArray vcardArray = ApiClientSupport.optArray(entity, "vcardArray");
+        if (vcardArray == null || vcardArray.size() < 2 || !vcardArray.get(1).isJsonArray()) {
             return null;
         }
         for (JsonElement propEl : vcardArray.get(1).getAsJsonArray()) {

@@ -38,10 +38,10 @@
             </div>
             <div class="col-12 mt-2 d-flex flex-wrap align-items-center gap-2">
                 <span class="small text-muted">바로 체험해 보기:</span>
-                <button type="button" class="lt-quick-ip" data-ip="1.1.1.1">1.1.1.1 · Cloudflare 공개 DNS</button>
-                <button type="button" class="lt-quick-ip" data-ip="8.8.8.8">8.8.8.8 · Google 공개 DNS</button>
-                <button type="button" class="lt-quick-ip" data-ip="45.33.32.156">45.33.32.156 · 공개 보안 테스트 서버</button>
-                <button type="button" class="lt-quick-ip" data-ip="192.168.1.50">192.168.1.50 · 내부 사설망 예시</button>
+                <button type="button" class="lt-quick-ip" data-ip="1.1.1.1">1.1.1.1 (Cloudflare 공개 DNS)</button>
+                <button type="button" class="lt-quick-ip" data-ip="8.8.8.8">8.8.8.8 (Google 공개 DNS)</button>
+                <button type="button" class="lt-quick-ip" data-ip="45.33.32.156">45.33.32.156 (공개 보안 테스트 서버)</button>
+                <button type="button" class="lt-quick-ip" data-ip="192.168.1.50">192.168.1.50 (내부 사설망 예시)</button>
             </div>
         </form>
     </div>
@@ -70,7 +70,7 @@
                     <lt:riskPill level="${selectedIpVerdict.level}" label="${selectedIpVerdict.badgeText}" />
                 </c:if>
                 <span class="lt-pill lt-pill-neutral">
-                    <c:out value="${selectedIpIntel.invalidIp ? '비IP 문자열' : (selectedIpIntel.privateIp ? '사설/내부망 IP' : '외부 공인 IP')}" />
+                    <c:out value="${selectedIpIntel.invalidIp ? 'IP 형식 아님' : (selectedIpIntel.privateIp ? '사설/내부망 IP' : '외부 공인 IP')}" />
                 </span>
             </div>
             <c:if test="${not selectedIpIntel.privateIp and not selectedIpIntel.invalidIp}">
@@ -152,14 +152,10 @@
                     <div class="mb-1">
                         <c:choose>
                             <c:when test="${selectedIpIntel.exposedVulnsCount > 0}">
-                                <span class="lt-pill lt-pill-high lt-tabular">
-                                    <span class="lt-dot" aria-hidden="true"></span><c:out value="${selectedIpIntel.exposedVulnsCount}" />건 확인
-                                </span>
+                                <lt:riskPill level="HIGH" label="${selectedIpIntel.exposedVulnsCount}건 확인" />
                             </c:when>
                             <c:otherwise>
-                                <span class="lt-pill lt-pill-safe">
-                                    <span class="lt-dot" aria-hidden="true"></span>발견 없음
-                                </span>
+                                <lt:riskPill level="CLEAN" label="발견 없음" />
                             </c:otherwise>
                         </c:choose>
                     </div>
@@ -211,7 +207,7 @@
     <div class="p-3 border-bottom">
         <form method="get" action="${ctx}/ips" class="row g-2 align-items-end">
             <div class="col-md-5">
-                <label class="form-label small fw-medium mb-1" for="ipKeyword">IP · 기관명 · 호스트명 검색</label>
+                <label class="form-label small fw-medium mb-1" for="ipKeyword">IP, 기관명, 호스트명 검색</label>
                 <input type="text" class="form-control form-control-sm" id="ipKeyword" name="keyword"
                        placeholder="예: Cloudflare, 1.1.1.1" value="<c:out value='${keyword}' />">
             </div>
@@ -242,9 +238,9 @@
                     <thead>
                         <tr>
                             <th>IP 주소</th>
-                            <th>소속 국가·기관</th>
+                            <th>소속 국가 / 기관</th>
                             <th class="text-end">외부 악성 신고 (AbuseIPDB)</th>
-                            <th>열린 포트 · 취약점</th>
+                            <th>열린 포트 / 취약점</th>
                             <th>최근 조회 시각</th>
                             <th class="text-end">관리</th>
                         </tr>
@@ -278,9 +274,7 @@
                                         <c:when test="${ip.abuseChecked}">
                                             <c:choose>
                                                 <c:when test="${ip.abuseConfidenceScore >= 50}">
-                                                    <span class="lt-pill lt-pill-high lt-tabular">
-                                                        <span class="lt-dot" aria-hidden="true"></span><c:out value="${ip.abuseConfidenceScore}" />%
-                                                    </span>
+                                                    <lt:riskPill level="HIGH" label="${ip.abuseConfidenceScore}%" />
                                                 </c:when>
                                                 <c:otherwise>
                                                     <span class="lt-mono"><c:out value="${ip.abuseConfidenceScore}" />%</span>

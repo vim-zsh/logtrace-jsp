@@ -1,5 +1,7 @@
 package com.logtrace.model;
 
+import com.logtrace.util.StringUtil;
+
 public class EventFilter {
 
     private String keyword;
@@ -46,5 +48,11 @@ public class EventFilter {
 
     public void setPageSize(int pageSize) {
         this.pageSize = pageSize < 1 ? 25 : pageSize;
+    }
+
+    public boolean isUnfiltered() {
+        return StringUtil.isBlank(keyword)
+                && StringUtil.isBlank(attackType)
+                && StringUtil.isBlank(ipAddress);
     }
 }

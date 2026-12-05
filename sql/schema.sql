@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS ip_intel_cache (
     raw_json JSON NULL,
     fetched_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (ip_address),
-    INDEX idx_ip_public_country (is_private, country_code),
+    INDEX idx_ip_country_fetched (country_code, fetched_at DESC),
     INDEX idx_ip_abuse_score (abuse_confidence_score),
     INDEX idx_ip_fetched_at (fetched_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS log_events (
     PRIMARY KEY (event_id),
     INDEX idx_events_case_attack (case_id, attack_type),
     INDEX idx_events_case_ip (case_id, ip_address),
-    INDEX idx_events_case_time (case_id, event_time),
+    INDEX idx_events_case_time (case_id, event_time DESC, event_id DESC),
     INDEX idx_events_attack_type (attack_type),
     CONSTRAINT fk_events_case FOREIGN KEY (case_id)
         REFERENCES analysis_cases (case_id) ON DELETE CASCADE

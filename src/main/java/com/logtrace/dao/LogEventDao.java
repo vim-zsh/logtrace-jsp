@@ -1,6 +1,5 @@
 package com.logtrace.dao;
 
-import com.logtrace.config.DataSourceProvider;
 import com.logtrace.model.EventFilter;
 import com.logtrace.model.LogEvent;
 import com.logtrace.util.StringUtil;
@@ -20,7 +19,7 @@ public class LogEventDao {
     private static final int MAX_PAGE_SIZE = 500;
 
     private static final String SELECT_COLUMNS =
-            "event_id, case_id, ip_address, event_time, http_method, request_uri, "
+            "case_id, ip_address, event_time, http_method, request_uri, "
                     + "status_code, response_bytes, user_agent, attack_type, matched_rule, raw_line";
 
     public void insertBatch(Connection conn, List<LogEvent> events) throws SQLException {
@@ -59,7 +58,7 @@ public class LogEventDao {
         }
     }
 
-    public List<LogEvent> findByCaseId(long caseId, EventFilter filter) throws SQLException {
+    public List<LogEvent> findByCaseId(Connection conn, long caseId, EventFilter filter) throws SQLException {
         StringBuilder sql = new StringBuilder("SELECT ")
                 .append(SELECT_COLUMNS)
                 .append(" FROM log_events WHERE case_id = ?");
@@ -68,38 +67,29 @@ public class LogEventDao {
 
         appendFilterClauses(sql, params, filter);
 
-        int page = (filter != null && filter.getPage() > 0) ? filter.getPage() : 1;
-        int pageSize = (filter != null && filter.getPageSize() > 0)
-                ? Math.min(filter.getPageSize(), MAX_PAGE_SIZE)
-                : DEFAULT_PAGE_SIZE;
-        long offset = (long) (page - 1) * pageSize;
+        int page = filter != null ? filter.getPage() : 1;
+        int pageSize = filter != null ? filter.getPageSize() : DEFAULT_PAGE_SIZE;
+        sql.append(" ORDER BY event_time DESC, event_id DESC");
+        JdbcHelper.appendLimitOffset(sql, params, page, pageSize, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
 
-        sql.append(" ORDER BY event_time DESC, event_id DESC LIMIT ? OFFSET ?");
-        params.add(pageSize);
-        params.add(offset);
-
-        return JdbcHelper.queryList(sql.toString(), params, LogEventDao::mapRow);
+        return JdbcHelper.queryList(conn, sql.toString(), params, LogEventDao::mapRow);
     }
 
-    public int countByCaseId(long caseId, EventFilter filter) throws SQLException {
+    public int countByCaseId(Connection conn, long caseId, EventFilter filter) throws SQLException {
         StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM log_events WHERE case_id = ?");
         List<Object> params = new ArrayList<>();
         params.add(caseId);
-
         appendFilterClauses(sql, params, filter);
-
-        return JdbcHelper.queryOne(sql.toString(), params, rs -> rs.getInt(1)).orElse(0);
+        return JdbcHelper.queryInt(conn, sql.toString(), params);
     }
 
-    public Map<Integer, Long> countHourlyByCaseId(long caseId) throws SQLException {
+    public Map<Integer, Long> countHourlyByCaseId(Connection conn, long caseId) throws SQLException {
         String sql = "SELECT HOUR(event_time) AS hr, COUNT(*) AS cnt "
                 + "FROM log_events "
                 + "WHERE case_id = ? AND event_time IS NOT NULL "
                 + "GROUP BY HOUR(event_time) "
                 + "ORDER BY hr ASC";
-
-        try (Connection conn = DataSourceProvider.getDataSource().getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, caseId);
             return JdbcHelper.readHourlyCounts(ps);
         }
@@ -109,24 +99,9 @@ public class LogEventDao {
         if (filter == null) {
             return;
         }
-        if (!StringUtil.isBlank(filter.getKeyword())) {
-            String like = JdbcHelper.likePattern(filter.getKeyword());
-            sql.append(" AND (ip_address LIKE ?").append(JdbcHelper.LIKE_ESCAPE)
-                    .append(" OR request_uri LIKE ?").append(JdbcHelper.LIKE_ESCAPE)
-                    .append(" OR user_agent LIKE ?").append(JdbcHelper.LIKE_ESCAPE)
-                    .append(" OR matched_rule LIKE ?").append(JdbcHelper.LIKE_ESCAPE)
-                    .append(" OR raw_line LIKE ?").append(JdbcHelper.LIKE_ESCAPE)
-                    .append(")");
-            params.add(like);
-            params.add(like);
-            params.add(like);
-            params.add(like);
-            params.add(like);
-        }
-        if (JdbcHelper.isActiveFilter(filter.getAttackType())) {
-            sql.append(" AND attack_type = ?");
-            params.add(filter.getAttackType().trim().toUpperCase(Locale.ROOT));
-        }
+        JdbcHelper.appendKeywordFilter(sql, params, filter.getKeyword(),
+                "ip_address", "request_uri", "user_agent", "matched_rule", "raw_line");
+        JdbcHelper.appendUpperEqualsFilter(sql, params, "attack_type", filter.getAttackType());
         if (!StringUtil.isBlank(filter.getIpAddress())) {
             sql.append(" AND ip_address = ?");
             params.add(filter.getIpAddress().trim());
@@ -135,7 +110,6 @@ public class LogEventDao {
 
     private static LogEvent mapRow(ResultSet rs) throws SQLException {
         LogEvent e = new LogEvent();
-        e.setEventId(rs.getLong("event_id"));
         e.setCaseId(rs.getLong("case_id"));
         e.setIpAddress(rs.getString("ip_address"));
         e.setEventTime(JdbcHelper.toLocalDateTime(rs, "event_time"));

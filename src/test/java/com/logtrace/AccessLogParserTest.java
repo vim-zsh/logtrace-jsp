@@ -32,7 +32,6 @@ class AccessLogParserTest {
         assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
                 AccessLogParser.sha256Hex((byte[]) null));
 
-        // Non-UTF-8 byte sequence hashes exact bytes without replacement-character distortion (F-14)
         byte[] rawBinary = new byte[]{(byte) 0xFF, (byte) 0xFE, 0x41, 0x0A};
         String rawDigest = AccessLogParser.sha256Hex(rawBinary);
         String corruptedStringDigest = AccessLogParser.sha256Hex(new String(rawBinary, StandardCharsets.UTF_8));
@@ -49,7 +48,6 @@ class AccessLogParserTest {
         assertEquals(AccessLogParser.sha256Hex(rawBytes), streamRes.sha256Hex());
         assertEquals(2, streamRes.parseResult().getTotalLines());
         assertEquals(2, streamRes.parseResult().getParsedLines());
-        // 1 suspicious line matched 2 rules (SQLI + SCANNER_UA) -> suspiciousLineCount=1, events=2 (F-2)
         assertEquals(1, streamRes.parseResult().getSuspiciousLineCount());
         assertEquals(2, streamRes.parseResult().getSuspiciousEvents().size());
         assertTrue(streamRes.parseResult().getIpSummaries().get("45.33.32.156").isHas2xxDirectPayload());
@@ -89,7 +87,7 @@ class AccessLogParserTest {
     }
 
     @Test
-    void detectsAllEightAttackRulesIncludingCmdRce() {
+    void detectsSingleLineAttackRules() {
         String log = String.join("\n",
                 "198.235.24.130 - - [10/Oct/2025:09:00:01 +0900] \"GET /home HTTP/1.1\" 200 512 \"-\" \"Mozilla/5.0\"",
                 "45.33.32.156 - - [10/Oct/2025:09:01:00 +0900] \"GET /items?id=1%27%20OR%201=1 HTTP/1.1\" 500 120 \"-\" \"Mozilla/5.0\"",
@@ -171,19 +169,19 @@ class AccessLogParserTest {
     @Test
     void slidingTenMinuteWindowPreventsMultiDayFalsePositivesWhileCatchingBursts() {
         StringBuilder sb = new StringBuilder();
-        // 5 auth failures spread across 5 separate days -> MUST NOT trigger BRUTE_FORCE_AUTH (D-3)
+        // 5 auth failures spread across 5 separate days should not trigger brute-force detection
         for (int day = 10; day < 15; day++) {
             sb.append("198.235.24.130 - - [").append(day)
                     .append("/Oct/2025:10:00:00 +0900] \"POST /login HTTP/1.1\" 401 42 \"-\" \"Mozilla/5.0\"\n");
         }
-        // 5 auth failures within 4 minutes -> MUST trigger BRUTE_FORCE_AUTH
+        // 5 auth failures within 4 minutes should trigger brute-force detection
         for (int min = 0; min < 5; min++) {
             int code = (min % 2 == 0) ? 401 : 403;
             sb.append("185.220.101.1 - - [10/Oct/2025:11:0").append(min)
                     .append(":00 +0900] \"POST /api/login HTTP/1.1\" ").append(code)
                     .append(" 42 \"-\" \"Mozilla/5.0\"\n");
         }
-        // 10 404s spread 15 minutes apart (total 135 minutes) -> MUST NOT trigger EXCESSIVE_404
+        // 10 404s spread 15 minutes apart (total 135 minutes) should not trigger excessive-404 detection
         for (int i = 0; i < 10; i++) {
             int hour = 12 + (i * 15) / 60;
             int min = (i * 15) % 60;
@@ -191,7 +189,7 @@ class AccessLogParserTest {
                     .append(":00 +0900] \"GET /old-").append(i)
                     .append(" HTTP/1.1\" 404 128 \"-\" \"Mozilla/5.0\"\n");
         }
-        // 10 404s within 9 minutes -> MUST trigger EXCESSIVE_404
+        // 10 404s within 9 minutes should trigger excessive-404 detection
         for (int i = 0; i < 10; i++) {
             sb.append("45.33.32.156 - - [10/Oct/2025:16:0").append(i)
                     .append(":00 +0900] \"GET /fuzz-").append(i)
@@ -218,8 +216,8 @@ class AccessLogParserTest {
     @Test
     void sampleLogFileHas95CleanLinesNoPublicDnsIpsAndExactSuspiciousLineSum() throws IOException {
         String sample = Files.readString(Path.of("sample-logs/sample_access.log"), StandardCharsets.UTF_8);
-        assertFalse(sample.contains("1.1.1.1"), "Sample log must not blame Cloudflare DNS (U-8)");
-        assertFalse(sample.contains("8.8.8.8"), "Sample log must not blame Google DNS (U-8)");
+        assertFalse(sample.contains("1.1.1.1"));
+        assertFalse(sample.contains("8.8.8.8"));
 
         AccessLogParser.ParseResult result = parser.parse(sample);
         assertEquals(95, result.getTotalLines());
@@ -229,8 +227,7 @@ class AccessLogParserTest {
                 .mapToInt(AccessLogParser.IpLogSummary::getSuspiciousRequests)
                 .sum();
         assertEquals(sumPerIpSuspicious, result.getSuspiciousLineCount());
-        assertTrue(result.getSuspiciousLineCount() < result.getSuspiciousEvents().size(),
-                "Multi-rule lines should create more rule events than distinct suspicious lines (F-2)");
+        assertTrue(result.getSuspiciousLineCount() < result.getSuspiciousEvents().size());
     }
 
     @Test

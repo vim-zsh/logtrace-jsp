@@ -18,7 +18,7 @@ public class AbuseIpDbClient {
         if (StringUtil.isBlank(ipAddress) || StringUtil.isBlank(apiKey)) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
-        String url = BASE_URL + "?ipAddress=" + ApiClientSupport.urlEncode(ipAddress.trim()) + "&maxAgeInDays=90";
+        String url = BASE_URL + "?ipAddress=" + StringUtil.urlEncode(ipAddress.trim()) + "&maxAgeInDays=90";
         Map<String, String> headers = Map.of("Key", apiKey.trim(), "Accept", "application/json");
         return ApiClientSupport.getJsonBodyAsync(url, headers, "AbuseIPDB", ipAddress, false)
                 .thenApply(bodyOpt -> bodyOpt.flatMap(this::parseResponse));

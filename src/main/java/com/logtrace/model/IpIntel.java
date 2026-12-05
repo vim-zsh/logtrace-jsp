@@ -139,10 +139,18 @@ public class IpIntel {
     }
 
     public boolean isAbuseChecked() {
-        return StringUtil.containsCsvTokenIgnoreCase(sourceApis, "ABUSEIPDB");
+        return isAbuseCheckedSource(sourceApis);
     }
 
     public boolean isInvalidIp() {
+        return isInvalidIpSource(sourceApis);
+    }
+
+    public static boolean isAbuseCheckedSource(String sourceApis) {
+        return StringUtil.containsCsvTokenIgnoreCase(sourceApis, "ABUSEIPDB");
+    }
+
+    public static boolean isInvalidIpSource(String sourceApis) {
         return "INVALID_IP".equalsIgnoreCase(StringUtil.trimToEmpty(sourceApis));
     }
 }

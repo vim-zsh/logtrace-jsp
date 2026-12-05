@@ -1,6 +1,9 @@
 (function () {
     'use strict';
 
+    var MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+    var OVERSIZED_FILE_MSG = '선택한 파일 크기가 최대 허용 용량(10MB)을 초과했습니다. 10MB 이하의 로그 파일을 선택해 주세요.';
+
     function initConfirmForms() {
         document.addEventListener('submit', function (event) {
             var form = event.target;
@@ -111,6 +114,22 @@
         var spinner = document.getElementById('submitSpinner');
         var btnText = document.getElementById('submitBtnText');
 
+        function setValidationAlert(message) {
+            if (!clientAlert) {
+                return;
+            }
+            if (message) {
+                clientAlert.textContent = message;
+                clientAlert.classList.remove('d-none');
+            } else {
+                clientAlert.classList.add('d-none');
+            }
+        }
+
+        function isSelectedFileOversized() {
+            return Boolean(logFile && logFile.files && logFile.files.length > 0 && logFile.files[0].size > MAX_UPLOAD_BYTES);
+        }
+
         if (sampleBtn && logText) {
             var originalSampleLabel = sampleBtn.textContent.trim() || '예시 로그 불러오기';
             sampleBtn.addEventListener('click', function () {
@@ -129,9 +148,10 @@
                     })
                     .then(function (text) {
                         logText.value = text;
-                        if (clientAlert) {
-                            clientAlert.classList.add('d-none');
+                        if (logFile) {
+                            logFile.value = '';
                         }
+                        setValidationAlert('');
                         if (titleInput && !titleInput.value.trim()) {
                             titleInput.value = '예시 웹서버 접속 기록 보안 점검';
                         }
@@ -156,46 +176,31 @@
             });
         }
 
-        var MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-
-        if (logFile && clientAlert) {
+        if (logFile) {
             logFile.addEventListener('change', function () {
-                if (logFile.files && logFile.files.length > 0 && logFile.files[0].size > MAX_UPLOAD_BYTES) {
-                    clientAlert.textContent = '선택한 파일 크기가 최대 허용 용량(10MB)을 초과했습니다. 10MB 이하의 로그 파일을 선택해 주세요.';
-                    clientAlert.classList.remove('d-none');
-                } else {
-                    clientAlert.classList.add('d-none');
-                }
+                setValidationAlert(isSelectedFileOversized() ? OVERSIZED_FILE_MSG : '');
             });
         }
 
         if (form && submitBtn) {
             form.addEventListener('submit', function (event) {
-                var hasFile = logFile && logFile.files && logFile.files.length > 0;
-                var hasText = logText && logText.value.trim().length > 0;
-                if (hasFile && logFile.files[0].size > MAX_UPLOAD_BYTES) {
+                var hasFile = Boolean(logFile && logFile.files && logFile.files.length > 0);
+                var hasText = Boolean(logText && logText.value.trim().length > 0);
+                if (isSelectedFileOversized()) {
                     event.preventDefault();
-                    if (clientAlert) {
-                        clientAlert.textContent = '선택한 파일 크기가 최대 허용 용량(10MB)을 초과했습니다. 10MB 이하의 로그 파일을 선택해 주세요.';
-                        clientAlert.classList.remove('d-none');
-                    }
+                    setValidationAlert(OVERSIZED_FILE_MSG);
                     logFile.focus();
                     return;
                 }
                 if (!hasFile && !hasText) {
                     event.preventDefault();
-                    if (clientAlert) {
-                        clientAlert.textContent = '점검할 로그 파일을 선택하거나 접속 기록 내용을 붙여 넣어 주세요.';
-                        clientAlert.classList.remove('d-none');
-                    }
+                    setValidationAlert('점검할 로그 파일을 선택하거나 접속 기록 내용을 붙여 넣어 주세요.');
                     if (logText) {
                         logText.focus();
                     }
                     return;
                 }
-                if (clientAlert) {
-                    clientAlert.classList.add('d-none');
-                }
+                setValidationAlert('');
                 submitBtn.disabled = true;
                 if (spinner) {
                     spinner.classList.remove('d-none');
@@ -209,7 +214,10 @@
 
     function initLoadingForms() {
         document.querySelectorAll('form[data-loading-form]').forEach(function (form) {
-            form.addEventListener('submit', function () {
+            form.addEventListener('submit', function (event) {
+                if (event.defaultPrevented) {
+                    return;
+                }
                 var btn = form.querySelector('button[type="submit"]');
                 if (!btn || btn.disabled) {
                     return;
@@ -217,9 +225,8 @@
                 if (!btn.getAttribute('data-original-label')) {
                     btn.setAttribute('data-original-label', btn.textContent);
                 }
-                var loadingLabel = btn.getAttribute('data-loading-label') || '처리 중...';
                 btn.disabled = true;
-                btn.textContent = loadingLabel;
+                btn.textContent = btn.getAttribute('data-loading-label') || '처리 중...';
             });
         });
     }
@@ -256,6 +263,19 @@
         } catch (e) {
             return null;
         }
+    }
+
+    function mountChart(canvas, config) {
+        if (!canvas || typeof Chart === 'undefined') {
+            return;
+        }
+        if (typeof Chart.getChart === 'function') {
+            var existing = Chart.getChart(canvas);
+            if (existing) {
+                existing.destroy();
+            }
+        }
+        new Chart(canvas, config);
     }
 
     function chartTooltipConfig() {
@@ -309,7 +329,7 @@
 
         var attackEl = document.getElementById('attackTypeChart');
         if (attackEl && data.attackLabels && data.attackLabels.length > 0) {
-            new Chart(attackEl, {
+            mountChart(attackEl, {
                 type: 'doughnut',
                 data: {
                     labels: data.attackLabels,
@@ -345,7 +365,7 @@
 
         var countryEl = document.getElementById('countryChart');
         if (countryEl && data.countryLabels && data.countryLabels.length > 0) {
-            new Chart(countryEl, {
+            mountChart(countryEl, {
                 type: 'bar',
                 data: {
                     labels: data.countryLabels,
@@ -385,7 +405,7 @@
 
         var hourlyEl = document.getElementById('hourlyChart');
         if (hourlyEl && data.hourlyLabels) {
-            new Chart(hourlyEl, {
+            mountChart(hourlyEl, {
                 type: 'bar',
                 data: {
                     labels: data.hourlyLabels,
@@ -404,15 +424,12 @@
     }
 
     function initCaseHourlyChart() {
-        if (typeof Chart === 'undefined') {
-            return;
-        }
         var canvas = document.getElementById('caseHourlyChart');
         var data = parseJsonScript('caseHourlyChartData');
         if (!canvas || !data) {
             return;
         }
-        new Chart(canvas, {
+        mountChart(canvas, {
             type: 'bar',
             data: {
                 labels: data.labels,

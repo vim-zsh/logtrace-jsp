@@ -11,7 +11,6 @@
     <div class="lt-verdict-body">
         <div class="d-flex flex-wrap align-items-center gap-2">
             <lt:riskPill level="${dashboardVerdict.level}" label="${dashboardVerdict.badgeText}" />
-            <span class="small text-muted">10초 요약</span>
         </div>
         <h1 class="lt-verdict-title"><c:out value="${dashboardVerdict.headline}" /></h1>
         <p class="lt-verdict-summary"><c:out value="${dashboardVerdict.summary}" /></p>
@@ -80,7 +79,7 @@
             <div class="lt-kpi-value lt-tabular">
                 <fmt:formatNumber value="${stats.totalSuspiciousEvents}" />
             </div>
-            <div class="lt-kpi-sub"><c:out value="${attackRuleCount}" />가지 위험 신호에 걸린 고유 의심 요청 줄 수</div>
+            <div class="lt-kpi-sub"><c:out value="${attackRuleCount}" />가지 위험 신호가 감지된 요청 줄 수</div>
         </div>
     </div>
     <div class="col-6 col-lg-3">
@@ -217,14 +216,11 @@
                                 <td class="text-end lt-tabular">
                                     <c:choose>
                                         <c:when test="${cItem.highRiskIpsCount > 0}">
-                                            <span class="lt-pill lt-pill-high">
-                                                <span class="lt-dot" aria-hidden="true"></span>위험 <fmt:formatNumber value="${cItem.highRiskIpsCount}" />개
-                                            </span>
+                                            <fmt:formatNumber value="${cItem.highRiskIpsCount}" var="fmtHighCount" />
+                                            <lt:riskPill level="HIGH" label="위험 ${fmtHighCount}개" />
                                         </c:when>
                                         <c:otherwise>
-                                            <span class="lt-pill lt-pill-safe">
-                                                <span class="lt-dot" aria-hidden="true"></span>없음
-                                            </span>
+                                            <lt:riskPill level="CLEAN" label="없음" />
                                         </c:otherwise>
                                     </c:choose>
                                 </td>

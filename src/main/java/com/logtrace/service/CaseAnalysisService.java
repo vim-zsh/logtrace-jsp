@@ -5,6 +5,7 @@ import com.logtrace.config.DataSourceProvider;
 import com.logtrace.dao.AnalysisCaseDao;
 import com.logtrace.dao.CaseIpFindingDao;
 import com.logtrace.dao.IpIntelCacheDao;
+import com.logtrace.dao.JdbcHelper;
 import com.logtrace.dao.LogEventDao;
 import com.logtrace.dao.StatsDao;
 import com.logtrace.model.AnalysisCase;
@@ -23,8 +24,10 @@ import java.io.InputStream;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -36,14 +39,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Orchestrates streaming log parsing, bounded-deadline parallel IP enrichment,
- * point-in-time snapshot risk scoring, and single-transaction persistence.
- */
 public class CaseAnalysisService {
 
     private static final Logger LOG = LoggerFactory.getLogger(CaseAnalysisService.class);
-    private static final int MAX_ENRICHMENT_THREADS = 4;
+    private static final int MAX_ENRICHMENT_THREADS = 8;
     private static final long BATCH_ENRICHMENT_TIMEOUT_SECONDS = 10L;
     private static final AtomicInteger THREAD_SEQ = new AtomicInteger(1);
     private static volatile ExecutorService sharedEnrichmentExecutor;
@@ -60,6 +59,20 @@ public class CaseAnalysisService {
     private final LogEventDao logEventDao = new LogEventDao();
     private final StatsDao statsDao = new StatsDao();
 
+    public record CasePage(int totalCases, List<AnalysisCase> cases) {
+    }
+
+    public record CaseDetailView(
+            AnalysisCase analysisCase,
+            List<CaseIpFinding> allFindings,
+            List<CaseIpFinding> filteredFindings,
+            int totalEvents,
+            int currentPage,
+            List<LogEvent> events,
+            Map<Integer, Long> hourlyStats
+    ) {
+    }
+
     public long analyzeAndSaveCase(String title,
                                    String logFormat,
                                    String originalFilename,
@@ -68,30 +81,9 @@ public class CaseAnalysisService {
         if (StringUtil.isBlank(rawLogContent)) {
             throw new IllegalArgumentException("점검할 로그 내용이 비어 있습니다.");
         }
-        return analyzeAndSaveCase(
-                title,
-                logFormat,
-                originalFilename,
-                analystMemo,
-                rawLogContent,
-                AccessLogParser.sha256Hex(rawLogContent)
-        );
-    }
-
-    public long analyzeAndSaveCase(String title,
-                                   String logFormat,
-                                   String originalFilename,
-                                   String analystMemo,
-                                   String rawLogContent,
-                                   String fileSha256) {
-        if (StringUtil.isBlank(rawLogContent)) {
-            throw new IllegalArgumentException("점검할 로그 내용이 비어 있습니다.");
-        }
         AccessLogParser.ParseResult parseResult = parser.parse(rawLogContent);
-        String effectiveSha = StringUtil.isBlank(fileSha256)
-                ? AccessLogParser.sha256Hex(rawLogContent)
-                : fileSha256.trim().toLowerCase(Locale.ROOT);
-        return enrichScoreAndPersist(title, logFormat, originalFilename, analystMemo, parseResult, effectiveSha);
+        String fileSha256 = AccessLogParser.sha256Hex(rawLogContent);
+        return enrichScoreAndPersist(title, logFormat, originalFilename, analystMemo, parseResult, fileSha256);
     }
 
     public long analyzeAndSaveCase(String title,
@@ -123,7 +115,7 @@ public class CaseAnalysisService {
                                        AccessLogParser.ParseResult parseResult,
                                        String fileSha256) {
         if (parseResult.getParsedLines() == 0) {
-            throw new IllegalArgumentException("유효한 Apache·Nginx 접속 로그 형식을 찾을 수 없습니다.");
+            throw new IllegalArgumentException("유효한 Apache 또는 Nginx 접속 로그 형식을 찾을 수 없습니다.");
         }
 
         String effectiveTitle = StringUtil.truncate(
@@ -196,10 +188,10 @@ public class CaseAnalysisService {
     }
 
     private BatchEnrichmentResult enrichIpsInOrder(List<AccessLogParser.IpLogSummary> orderedSummaries) {
-        int maxEnrichIps = Math.max(0, AppConfig.getEnrichmentMaxIps());
+        int maxEnrichIps = AppConfig.getEnrichmentMaxIps();
         Map<String, IpIntel> localIntel = new LinkedHashMap<>();
-        List<String> externalCanonicalIps = new ArrayList<>();
         Map<String, String> rawToCanonical = new LinkedHashMap<>();
+        Set<String> uniquePublicCanonicalIps = new LinkedHashSet<>();
 
         for (AccessLogParser.IpLogSummary summary : orderedSummaries) {
             String rawIp = summary.getIpAddress();
@@ -210,31 +202,51 @@ public class CaseAnalysisService {
             } else {
                 String canonical = ThreatEnrichmentService.canonicalizeIp(rawIp);
                 rawToCanonical.put(rawIp, canonical);
-                if (externalCanonicalIps.size() < maxEnrichIps && !externalCanonicalIps.contains(canonical)) {
-                    externalCanonicalIps.add(canonical);
-                }
+                uniquePublicCanonicalIps.add(canonical);
+            }
+        }
+
+        Map<String, IpIntel> prefetchedCache = enrichmentService.prefetchCached(uniquePublicCanonicalIps);
+        List<String> externalMissIps = new ArrayList<>();
+        Map<String, IpIntel> resolvedByCanonical = new LinkedHashMap<>(uniquePublicCanonicalIps.size());
+
+        for (String canonical : uniquePublicCanonicalIps) {
+            IpIntel cached = prefetchedCache.get(canonical);
+            if (ThreatEnrichmentService.isFreshValidCache(cached)) {
+                resolvedByCanonical.put(canonical, cached);
+            } else if (externalMissIps.size() < maxEnrichIps) {
+                externalMissIps.add(canonical);
+            } else {
+                resolvedByCanonical.put(
+                        canonical,
+                        enrichmentService.resolveWithPrefetchedCache(canonical, cached, false).intel()
+                );
             }
         }
 
         Map<String, ThreatEnrichmentService.EnrichmentResolution> externalResolutions =
-                enrichExternalBatch(externalCanonicalIps);
+                enrichExternalBatch(externalMissIps, prefetchedCache);
+
+        Map<String, IpIntel> freshByCanonical = new LinkedHashMap<>();
+        for (Map.Entry<String, ThreatEnrichmentService.EnrichmentResolution> entry : externalResolutions.entrySet()) {
+            String canonical = entry.getKey();
+            ThreatEnrichmentService.EnrichmentResolution extRes = entry.getValue();
+            IpIntel intel = extRes.intel();
+            resolvedByCanonical.put(canonical, intel);
+            if (extRes.persistToCache() && intel != null && !intel.isInvalidIp()) {
+                freshByCanonical.putIfAbsent(canonical, intel);
+            }
+        }
 
         Map<String, IpIntel> intelByRawIp = new LinkedHashMap<>(orderedSummaries.size());
-        Map<String, IpIntel> freshByCanonical = new LinkedHashMap<>();
-
         for (AccessLogParser.IpLogSummary summary : orderedSummaries) {
             String rawIp = summary.getIpAddress();
             IpIntel resolved = localIntel.get(rawIp);
             if (resolved == null) {
                 String canonical = rawToCanonical.getOrDefault(rawIp, rawIp);
-                ThreatEnrichmentService.EnrichmentResolution extRes = externalResolutions.get(canonical);
-                if (extRes != null) {
-                    resolved = extRes.intel();
-                    if (extRes.persistToCache() && resolved != null && !resolved.isInvalidIp()) {
-                        freshByCanonical.putIfAbsent(canonical, resolved);
-                    }
-                } else {
-                    resolved = enrichmentService.resolveForBatch(canonical, false).intel();
+                resolved = resolvedByCanonical.get(canonical);
+                if (resolved == null) {
+                    resolved = ThreatEnrichmentService.buildSkippedCapIntel(canonical);
                 }
             }
             intelByRawIp.put(rawIp, resolved);
@@ -252,6 +264,7 @@ public class CaseAnalysisService {
                     exec = Executors.newFixedThreadPool(MAX_ENRICHMENT_THREADS, r -> {
                         Thread t = new Thread(r, "LogTrace-Enrich-" + THREAD_SEQ.getAndIncrement());
                         t.setDaemon(true);
+                        t.setContextClassLoader(ClassLoader.getSystemClassLoader());
                         return t;
                     });
                     sharedEnrichmentExecutor = exec;
@@ -271,14 +284,16 @@ public class CaseAnalysisService {
         }
     }
 
-    private Map<String, ThreatEnrichmentService.EnrichmentResolution> enrichExternalBatch(List<String> canonicalIps) {
+    private Map<String, ThreatEnrichmentService.EnrichmentResolution> enrichExternalBatch(
+            List<String> canonicalIps,
+            Map<String, IpIntel> prefetchedCache) {
         Map<String, ThreatEnrichmentService.EnrichmentResolution> results = new LinkedHashMap<>(canonicalIps.size());
         if (canonicalIps.isEmpty()) {
             return results;
         }
         if (canonicalIps.size() == 1) {
             String ip = canonicalIps.get(0);
-            results.put(ip, enrichmentService.resolveForBatch(ip, true));
+            results.put(ip, enrichmentService.resolveWithPrefetchedCache(ip, prefetchedCache.get(ip), true));
             return results;
         }
 
@@ -286,8 +301,9 @@ public class CaseAnalysisService {
         Map<String, CompletableFuture<ThreatEnrichmentService.EnrichmentResolution>> futures =
                 new LinkedHashMap<>(canonicalIps.size());
         for (String ip : canonicalIps) {
+            IpIntel prefetched = prefetchedCache.get(ip);
             futures.put(ip, CompletableFuture.supplyAsync(
-                    () -> enrichmentService.resolveForBatch(ip, true), executor));
+                    () -> enrichmentService.resolveWithPrefetchedCache(ip, prefetched, true), executor));
         }
 
         CompletableFuture<?>[] allFutures = futures.values().toArray(new CompletableFuture<?>[0]);
@@ -310,7 +326,7 @@ public class CaseAnalysisService {
             LOG.warn("Batch IP enrichment timed out or failed within {}s deadline for {}; using cache fallback.",
                     BATCH_ENRICHMENT_TIMEOUT_SECONDS, ip);
             results.put(ip, new ThreatEnrichmentService.EnrichmentResolution(
-                    enrichmentService.fallbackToCacheOrUnavailable(ip), false));
+                    ThreatEnrichmentService.fallbackToPrefetchedOrUnavailable(ip, prefetchedCache.get(ip)), false));
         }
         return results;
     }
@@ -324,10 +340,8 @@ public class CaseAnalysisService {
             conn.setAutoCommit(false);
             try {
                 long caseId = analysisCaseDao.insert(conn, analysisCase);
+                ipIntelCacheDao.upsertBatch(conn, freshlyFetchedIntel);
 
-                for (IpIntel intel : freshlyFetchedIntel) {
-                    ipIntelCacheDao.upsert(conn, intel);
-                }
                 for (CaseIpFinding finding : findings) {
                     finding.setCaseId(caseId);
                 }
@@ -361,7 +375,6 @@ public class CaseAnalysisService {
                 try {
                     conn.setAutoCommit(previousAutoCommit);
                 } catch (SQLException ignored) {
-                    // connection is closing
                 }
             }
         } catch (SQLException e) {
@@ -369,35 +382,102 @@ public class CaseAnalysisService {
         }
     }
 
-    public List<AnalysisCase> listCases(String keyword, String status, String sortBy) {
-        try {
-            return analysisCaseDao.findAll(keyword, status, sortBy);
+    public CasePage loadCasePage(String keyword, String status, String sortBy, int requestedPage, int pageSize) {
+        try (Connection conn = DataSourceProvider.getDataSource().getConnection()) {
+            int totalCases = analysisCaseDao.countAll(conn, keyword, status);
+            if (totalCases == 0) {
+                return new CasePage(0, Collections.emptyList());
+            }
+            int safeSize = Math.max(1, pageSize);
+            int totalPages = Math.max(1, (int) Math.ceil((double) totalCases / safeSize));
+            int currentPage = Math.min(Math.max(1, requestedPage), totalPages);
+            List<AnalysisCase> cases = analysisCaseDao.findAll(conn, keyword, status, sortBy, currentPage, safeSize);
+            return new CasePage(totalCases, cases);
         } catch (SQLException e) {
             throw new IllegalStateException("점검 기록 목록을 조회하지 못했습니다.", e);
         }
     }
 
-    public List<AnalysisCase> listCases(String keyword, String status, String sortBy, int page, int pageSize) {
-        try {
-            return analysisCaseDao.findAll(keyword, status, sortBy, page, pageSize);
-        } catch (SQLException e) {
-            throw new IllegalStateException("점검 기록 목록을 조회하지 못했습니다.", e);
-        }
-    }
+    public Optional<CaseDetailView> loadCaseDetail(long caseId,
+                                                   FindingFilter findingFilter,
+                                                   EventFilter eventFilter,
+                                                   int requestedPage,
+                                                   int pageSize) {
+        try (Connection conn = DataSourceProvider.getDataSource().getConnection()) {
+            Optional<AnalysisCase> caseOpt = analysisCaseDao.findById(conn, caseId);
+            if (caseOpt.isEmpty()) {
+                return Optional.empty();
+            }
+            AnalysisCase analysisCase = caseOpt.get();
 
-    public int countCases(String keyword, String status) {
-        try {
-            return analysisCaseDao.countAll(keyword, status);
-        } catch (SQLException e) {
-            throw new IllegalStateException("점검 기록 건수를 조회하지 못했습니다.", e);
-        }
-    }
+            FindingFilter sortOnlyFilter = new FindingFilter();
+            if (findingFilter != null) {
+                sortOnlyFilter.setSortBy(findingFilter.getSortBy());
+                sortOnlyFilter.setSortDir(findingFilter.getSortDir());
+            }
+            List<CaseIpFinding> allFindings = caseIpFindingDao.findByCaseId(conn, caseId, sortOnlyFilter);
+            List<CaseIpFinding> filteredFindings;
+            if (findingFilter == null || findingFilter.isUnfiltered()) {
+                filteredFindings = allFindings;
+            } else {
+                filteredFindings = new ArrayList<>();
+                for (CaseIpFinding f : allFindings) {
+                    if (findingFilter.matches(f)) {
+                        filteredFindings.add(f);
+                    }
+                }
+            }
+            for (CaseIpFinding f : filteredFindings) {
+                riskScoringService.populateBreakdown(f);
+            }
 
-    public Optional<AnalysisCase> getCase(long caseId) {
-        try {
-            return analysisCaseDao.findById(caseId);
+            boolean hasStoredEvents = analysisCase.getSuspiciousEventsCount() > 0
+                    || analysisCase.getMatchedRulesCount() > 0;
+            if (!hasStoredEvents) {
+                return Optional.of(new CaseDetailView(
+                        analysisCase,
+                        allFindings,
+                        filteredFindings,
+                        0,
+                        1,
+                        Collections.emptyList(),
+                        JdbcHelper.emptyHourlyCounts()
+                ));
+            }
+
+            int totalEvents;
+            if (eventFilter == null || eventFilter.isUnfiltered()) {
+                totalEvents = analysisCase.getMatchedRulesCount() > 0
+                        ? analysisCase.getMatchedRulesCount()
+                        : logEventDao.countByCaseId(conn, caseId, eventFilter);
+            } else {
+                totalEvents = logEventDao.countByCaseId(conn, caseId, eventFilter);
+            }
+
+            int safeSize = Math.max(1, pageSize);
+            int totalPages = Math.max(1, (int) Math.ceil((double) totalEvents / safeSize));
+            int currentPage = Math.min(Math.max(1, requestedPage), totalPages);
+            if (eventFilter != null) {
+                eventFilter.setPage(currentPage);
+                eventFilter.setPageSize(safeSize);
+            }
+
+            List<LogEvent> events = totalEvents > 0
+                    ? logEventDao.findByCaseId(conn, caseId, eventFilter)
+                    : Collections.emptyList();
+            Map<Integer, Long> hourlyStats = logEventDao.countHourlyByCaseId(conn, caseId);
+
+            return Optional.of(new CaseDetailView(
+                    analysisCase,
+                    allFindings,
+                    filteredFindings,
+                    totalEvents,
+                    currentPage,
+                    events,
+                    hourlyStats
+            ));
         } catch (SQLException e) {
-            throw new IllegalStateException("점검 기록 정보를 조회하지 못했습니다. caseId=" + caseId, e);
+            throw new IllegalStateException("점검 상세 정보를 조회하지 못했습니다. caseId=" + caseId, e);
         }
     }
 
@@ -421,18 +501,6 @@ public class CaseAnalysisService {
         }
     }
 
-    public List<CaseIpFinding> getCaseFindings(long caseId, FindingFilter filter) {
-        try {
-            List<CaseIpFinding> findings = caseIpFindingDao.findByCaseId(caseId, filter);
-            for (CaseIpFinding finding : findings) {
-                riskScoringService.populateBreakdown(finding);
-            }
-            return findings;
-        } catch (SQLException e) {
-            throw new IllegalStateException("IP 점검 결과를 조회하지 못했습니다. caseId=" + caseId, e);
-        }
-    }
-
     public boolean updateFindingAction(long caseId, long findingId, String actionTag, String analystNote) {
         String normalizedTag = validateActionTag(actionTag);
         try {
@@ -442,35 +510,18 @@ public class CaseAnalysisService {
         }
     }
 
-    public String exportFindingsCsv(long caseId, FindingFilter filter) {
-        return CaseExportService.buildFindingsCsv(getCaseFindings(caseId, filter));
-    }
-
-    public String exportBlocklist(long caseId, FindingFilter filter, String format) {
-        return CaseExportService.buildBlocklist(caseId, getCaseFindings(caseId, filter), format, filter);
-    }
-
-    public List<LogEvent> getCaseEvents(long caseId, EventFilter filter) {
-        try {
-            return logEventDao.findByCaseId(caseId, filter);
+    public Optional<String> exportCaseOutput(long caseId, FindingFilter filter, String format) {
+        try (Connection conn = DataSourceProvider.getDataSource().getConnection()) {
+            if (!analysisCaseDao.existsById(conn, caseId)) {
+                return Optional.empty();
+            }
+            List<CaseIpFinding> findings = caseIpFindingDao.findByCaseId(conn, caseId, filter);
+            if ("csv".equals(format)) {
+                return Optional.of(CaseExportService.buildFindingsCsv(findings));
+            }
+            return Optional.of(CaseExportService.buildBlocklist(caseId, findings, format, filter));
         } catch (SQLException e) {
-            throw new IllegalStateException("의심 접속 상세 기록을 조회하지 못했습니다. caseId=" + caseId, e);
-        }
-    }
-
-    public int countCaseEvents(long caseId, EventFilter filter) {
-        try {
-            return logEventDao.countByCaseId(caseId, filter);
-        } catch (SQLException e) {
-            throw new IllegalStateException("의심 접속 상세 건수를 조회하지 못했습니다. caseId=" + caseId, e);
-        }
-    }
-
-    public Map<Integer, Long> getCaseHourlyStats(long caseId) {
-        try {
-            return logEventDao.countHourlyByCaseId(caseId);
-        } catch (SQLException e) {
-            throw new IllegalStateException("시간대별 통계를 조회하지 못했습니다. caseId=" + caseId, e);
+            throw new IllegalStateException("점검 내보내기 데이터를 조회하지 못했습니다. caseId=" + caseId, e);
         }
     }
 

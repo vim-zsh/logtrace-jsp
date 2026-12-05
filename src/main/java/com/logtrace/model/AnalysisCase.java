@@ -19,7 +19,6 @@ public class AnalysisCase {
     private String status = "OPEN";
     private String analystMemo;
     private LocalDateTime createdAt;
-    private LocalDateTime updatedAt;
 
     public Long getCaseId() {
         return caseId;
@@ -117,27 +116,11 @@ public class AnalysisCase {
         this.analystMemo = analystMemo;
     }
 
-    public LocalDateTime getCreatedAt() {
-        return createdAt;
-    }
-
     public void setCreatedAt(LocalDateTime createdAt) {
         this.createdAt = createdAt;
     }
 
-    public LocalDateTime getUpdatedAt() {
-        return updatedAt;
-    }
-
-    public void setUpdatedAt(LocalDateTime updatedAt) {
-        this.updatedAt = updatedAt;
-    }
-
     public String getCreatedAtFormatted() {
         return DateTimeUtil.formatDateTime(createdAt);
-    }
-
-    public String getUpdatedAtFormatted() {
-        return DateTimeUtil.formatDateTime(updatedAt);
     }
 }

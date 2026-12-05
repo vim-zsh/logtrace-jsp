@@ -10,10 +10,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-/**
- * Formats case IP findings into formula-injection-safe CSV reports and safe firewall blocklists
- * (Nginx, Ubuntu UFW, and plain IP lists).
- */
 public class CaseExportService {
 
     private static final String CSV_HEADER =
@@ -23,7 +19,8 @@ public class CaseExportService {
                     + "action_tag,analyst_note";
 
     public static String buildFindingsCsv(List<CaseIpFinding> findings) {
-        StringBuilder sb = new StringBuilder();
+        int rowEstimate = findings != null ? findings.size() : 0;
+        StringBuilder sb = new StringBuilder(256 + rowEstimate * 128);
         sb.append(CSV_HEADER).append("\r\n");
         if (findings != null) {
             for (CaseIpFinding f : findings) {
@@ -77,13 +74,6 @@ public class CaseExportService {
         return buildBlocklist(caseId, findings, format, null);
     }
 
-    /**
-     * Builds a public-IP firewall blocklist.
-     * When {@code filter} does NOT explicitly specify {@code riskLevel} or {@code actionTag},
-     * ONLY includes public IPs where {@code riskLevel == HIGH} (unless marked {@code BENIGN})
-     * OR {@code actionTag} is {@code BLOCK_CANDIDATE} / {@code BLOCKED}, preventing accidental
-     * blocking of benign or low-risk visitors.
-     */
     public static String buildBlocklist(long caseId,
                                         List<CaseIpFinding> findings,
                                         String format,
@@ -113,7 +103,7 @@ public class CaseExportService {
             }
         }
 
-        StringBuilder sb = new StringBuilder();
+        StringBuilder sb = new StringBuilder(256 + publicIps.size() * 36);
         sb.append("# LogTrace Blocklist - Case #").append(caseId)
                 .append(" (format=").append(normalizedFormat)
                 .append(", count=").append(publicIps.size()).append(")\n");
@@ -155,7 +145,6 @@ public class CaseExportService {
                     && !filter.getActionTag().trim().equalsIgnoreCase(actionTag)) {
                 return false;
             }
-            // If user filtered only by riskLevel (without explicitly asking for BENIGN), never block BENIGN
             return !StringUtil.isBlank(filter.getActionTag()) || !"BENIGN".equalsIgnoreCase(actionTag);
         }
 

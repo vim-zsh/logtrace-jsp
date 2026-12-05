@@ -14,11 +14,7 @@ import jakarta.servlet.http.Part;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.LinkedHashSet;
 import java.util.Locale;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
@@ -32,11 +28,16 @@ public class CaseCreateServlet extends HttpServlet {
     private static final Logger LOG = LoggerFactory.getLogger(CaseCreateServlet.class);
     private static final int SC_TOO_MANY_REQUESTS = 429;
     private static final long DEFAULT_UPLOAD_COOLDOWN_MS = 3_000L;
-    private static final String UPLOAD_GUARD_ATTR = "logtrace.upload.inProgress";
-    private static final String UPLOAD_LAST_TS_ATTR = "logtrace.upload.lastCompletedMs";
+    private static final String UPLOAD_GUARD_ATTR = "logtrace.upload.guard";
     private static final String CLASSPATH_SAMPLE_LOG = "/sample_access.log";
+    private static volatile String cachedSampleLog;
 
     private final transient CaseAnalysisService caseAnalysisService = new CaseAnalysisService();
+
+    private static final class UploadRateGuard {
+        final AtomicBoolean inProgress = new AtomicBoolean(false);
+        final AtomicLong lastCompletedMs = new AtomicLong(0L);
+    }
 
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
@@ -92,12 +93,10 @@ public class CaseCreateServlet extends HttpServlet {
             return;
         }
 
-        HttpSession session = req.getSession(true);
-        AtomicBoolean inProgress = getOrCreateUploadGuard(session);
-        AtomicLong lastCompletedMs = getOrCreateLastUploadTimestamp(session);
+        UploadRateGuard guard = getOrCreateRateGuard(req.getSession(true));
         long cooldownMs = resolveUploadCooldownMs();
 
-        if (!inProgress.compareAndSet(false, true)) {
+        if (!guard.inProgress.compareAndSet(false, true)) {
             forwardWithError(req, resp, SC_TOO_MANY_REQUESTS,
                     "이전 로그 점검이 아직 진행 중입니다. 잠시 후 다시 시도해 주세요.",
                     title, analystMemo, logText);
@@ -105,7 +104,7 @@ public class CaseCreateServlet extends HttpServlet {
         }
 
         try {
-            long elapsed = System.currentTimeMillis() - lastCompletedMs.get();
+            long elapsed = System.currentTimeMillis() - guard.lastCompletedMs.get();
             if (cooldownMs > 0 && elapsed >= 0 && elapsed < cooldownMs) {
                 long retryAfterSec = Math.max(1L, (cooldownMs - elapsed + 999L) / 1000L);
                 resp.setHeader("Retry-After", String.valueOf(retryAfterSec));
@@ -131,7 +130,7 @@ public class CaseCreateServlet extends HttpServlet {
                         title, "AUTO", originalFilename, analystMemo, logText);
             }
 
-            lastCompletedMs.set(System.currentTimeMillis());
+            guard.lastCompletedMs.set(System.currentTimeMillis());
             resp.sendRedirect(req.getContextPath() + "/cases/detail?id=" + caseId + "&msg=created");
         } catch (IllegalArgumentException e) {
             forwardWithError(req, resp, HttpServletResponse.SC_BAD_REQUEST,
@@ -142,7 +141,7 @@ public class CaseCreateServlet extends HttpServlet {
                     "로그 점검 및 저장 중 오류가 발생했습니다. 로그 형식과 DB 연결 상태를 확인해 주세요.",
                     title, analystMemo, logText);
         } finally {
-            inProgress.set(false);
+            guard.inProgress.set(false);
         }
     }
 
@@ -158,68 +157,33 @@ public class CaseCreateServlet extends HttpServlet {
         resp.getWriter().write(sampleContent);
     }
 
-    private String loadSampleLog() {
+    private static String loadSampleLog() {
+        String cached = cachedSampleLog;
+        if (cached != null) {
+            return cached;
+        }
         try (InputStream in = CaseCreateServlet.class.getResourceAsStream(CLASSPATH_SAMPLE_LOG)) {
             if (in != null) {
                 String content = new String(in.readAllBytes(), StandardCharsets.UTF_8);
                 if (!StringUtil.isBlank(content)) {
+                    cachedSampleLog = content;
                     return content;
                 }
             }
         } catch (IOException e) {
             LOG.debug("Unable to read classpath sample log {}: {}", CLASSPATH_SAMPLE_LOG, e.getMessage());
         }
-        return loadSampleLogFromDisk();
-    }
-
-    private String loadSampleLogFromDisk() {
-        Set<Path> candidates = new LinkedHashSet<>();
-        addAncestorSamplePaths(candidates, System.getProperty("user.dir"), 4);
-        addAncestorSamplePaths(candidates, getServletContext().getRealPath("/"), 5);
-
-        for (Path candidate : candidates) {
-            try {
-                if (Files.isRegularFile(candidate) && Files.isReadable(candidate)) {
-                    return Files.readString(candidate, StandardCharsets.UTF_8);
-                }
-            } catch (IOException e) {
-                LOG.debug("Unable to read sample log at {}: {}", candidate, e.getMessage());
-            }
-        }
         return null;
     }
 
-    private static void addAncestorSamplePaths(Set<Path> target, String startDir, int maxDepth) {
-        if (StringUtil.isBlank(startDir)) {
-            return;
-        }
-        Path dir = Path.of(startDir).toAbsolutePath().normalize();
-        for (int i = 0; i < maxDepth && dir != null; i++) {
-            target.add(dir.resolve("sample-logs").resolve("sample_access.log"));
-            dir = dir.getParent();
-        }
-    }
-
-    private static AtomicBoolean getOrCreateUploadGuard(HttpSession session) {
+    private static UploadRateGuard getOrCreateRateGuard(HttpSession session) {
         synchronized (session) {
             Object existing = session.getAttribute(UPLOAD_GUARD_ATTR);
-            if (existing instanceof AtomicBoolean guard) {
+            if (existing instanceof UploadRateGuard guard) {
                 return guard;
             }
-            AtomicBoolean created = new AtomicBoolean(false);
+            UploadRateGuard created = new UploadRateGuard();
             session.setAttribute(UPLOAD_GUARD_ATTR, created);
-            return created;
-        }
-    }
-
-    private static AtomicLong getOrCreateLastUploadTimestamp(HttpSession session) {
-        synchronized (session) {
-            Object existing = session.getAttribute(UPLOAD_LAST_TS_ATTR);
-            if (existing instanceof AtomicLong ts) {
-                return ts;
-            }
-            AtomicLong created = new AtomicLong(0L);
-            session.setAttribute(UPLOAD_LAST_TS_ATTR, created);
             return created;
         }
     }
@@ -232,7 +196,6 @@ public class CaseCreateServlet extends HttpServlet {
             try {
                 return Math.max(0L, Long.parseLong(configured));
             } catch (NumberFormatException ignored) {
-                // fall through to default
             }
         }
         return DEFAULT_UPLOAD_COOLDOWN_MS;

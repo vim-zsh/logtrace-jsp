@@ -82,7 +82,6 @@ class ApiJsonParsingTest {
 
     @Test
     void kisaWhoisClientUsesDataGoKrHttpsAndParsesBothPortalAndLegacyJson() {
-        // S-3: Verify HTTPS endpoint and serviceKey masking
         String rawKeyUrl = KisaWhoisClient.buildUrl("202.30.50.51", "abc+def/123==");
         assertTrue(rawKeyUrl.startsWith("https://apis.data.go.kr/B551505/whois/ip_address?serviceKey="));
         assertTrue(rawKeyUrl.contains("serviceKey=abc%2Bdef%2F123%3D%3D"));

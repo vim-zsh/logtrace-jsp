@@ -5,10 +5,10 @@
 <footer class="lt-footer py-3 mt-4">
     <div class="container-xl d-flex flex-column flex-md-row justify-content-between align-items-center gap-2">
         <div>
-            <strong class="lt-footer-brand">LogTrace</strong> &middot; 웹 서버 접속 기록 보안 점검 도구
+            <strong class="lt-footer-brand">LogTrace</strong> | 웹 서버 접속 기록 보안 점검 도구
         </div>
         <div>
-            의심 접속 자동 분류 &middot; 외부 위협 정보 대조 &middot; 방화벽 차단 목록 지원
+            의심 접속 자동 분류, 외부 위협 정보 대조, 방화벽 차단 목록 지원
         </div>
     </div>
 </footer>

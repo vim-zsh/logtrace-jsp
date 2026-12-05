@@ -1,6 +1,7 @@
 package com.logtrace.model;
 
 import com.logtrace.util.StringUtil;
+import java.util.Locale;
 
 public class FindingFilter {
 
@@ -68,5 +69,36 @@ public class FindingFilter {
                 && StringUtil.isBlank(riskLevel)
                 && StringUtil.isBlank(countryCode)
                 && StringUtil.isBlank(actionTag);
+    }
+
+    public boolean matches(CaseIpFinding f) {
+        if (f == null) {
+            return false;
+        }
+        if (!StringUtil.isBlank(riskLevel)
+                && !riskLevel.trim().equalsIgnoreCase(StringUtil.trimToEmpty(f.getRiskLevel()))) {
+            return false;
+        }
+        if (!StringUtil.isBlank(countryCode)
+                && !countryCode.trim().equalsIgnoreCase(StringUtil.trimToEmpty(f.getCountryCode()))) {
+            return false;
+        }
+        if (!StringUtil.isBlank(actionTag)
+                && !actionTag.trim().equalsIgnoreCase(StringUtil.trimToEmpty(f.getActionTag()))) {
+            return false;
+        }
+        if (!StringUtil.isBlank(keyword)) {
+            String kw = keyword.trim().toLowerCase(Locale.ROOT);
+            return containsLower(f.getIpAddress(), kw)
+                    || containsLower(f.getOrgName(), kw)
+                    || containsLower(f.getMainAttackTypes(), kw)
+                    || containsLower(f.getOpenPorts(), kw)
+                    || containsLower(f.getAnalystNote(), kw);
+        }
+        return true;
+    }
+
+    private static boolean containsLower(String value, String keywordLower) {
+        return value != null && value.toLowerCase(Locale.ROOT).contains(keywordLower);
     }
 }

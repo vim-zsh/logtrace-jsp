@@ -11,7 +11,6 @@
     --lt-text-primary: #09090B;
     --lt-text-secondary: #3F3F46;
     --lt-text-muted: #71717A;
-    --lt-text-faint: #A1A1AA;
 
     --lt-accent: #18181B;
     --lt-accent-hover: #27272A;
@@ -66,6 +65,10 @@ main.lt-main {
     max-width: 1200px;
 }
 
+.lt-error-wrap {
+    max-width: 540px;
+}
+
 h1, h2, h3, h4 {
     color: var(--lt-text-primary);
     letter-spacing: -0.015em;
@@ -89,7 +92,7 @@ a:hover {
     font-variant-numeric: tabular-nums;
 }
 
-/* Topbar & Footer */
+/* Navigation & footer */
 .lt-topbar {
     background-color: var(--lt-bg-surface);
     border-bottom: 1px solid var(--lt-border-default);
@@ -217,11 +220,19 @@ a:hover {
     color: var(--lt-text-primary);
 }
 
-/* Cards */
-.lt-card {
+/* Cards & summary panels */
+.lt-card,
+.lt-verdict,
+.lt-kpi-card,
+.lt-step-card {
     background-color: var(--lt-bg-surface);
     border: 1px solid var(--lt-border-default);
     border-radius: 10px;
+}
+
+.lt-card,
+.lt-verdict,
+.lt-kpi-card {
     box-shadow: 0 1px 2px rgba(9, 9, 11, 0.03);
 }
 
@@ -248,13 +259,8 @@ a:hover {
     padding: 20px;
 }
 
-/* 10-Second Executive Verdict Card */
 .lt-verdict {
-    background-color: var(--lt-bg-surface);
-    border: 1px solid var(--lt-border-default);
-    border-radius: 10px;
     padding: 20px 22px;
-    box-shadow: 0 1px 2px rgba(9, 9, 11, 0.03);
 }
 
 .lt-verdict-high {
@@ -295,14 +301,11 @@ a:hover {
     gap: 8px;
 }
 
-/* Monochrome KPI Strip */
-.lt-kpi-card {
-    background-color: var(--lt-bg-surface);
-    border: 1px solid var(--lt-border-default);
-    border-radius: 10px;
+/* KPI cards */
+.lt-kpi-card,
+.lt-step-card {
     padding: 16px 18px;
     height: 100%;
-    box-shadow: 0 1px 2px rgba(9, 9, 11, 0.03);
 }
 
 .lt-kpi-label {
@@ -329,7 +332,7 @@ a:hover {
     line-height: 1.4;
 }
 
-/* Semantic Dot Pills */
+/* Status pills & chips */
 .lt-pill {
     display: inline-flex;
     align-items: center;
@@ -403,33 +406,29 @@ a:hover {
     background-color: var(--lt-text-muted);
 }
 
-/* Neutral Mono Chips */
-.lt-chip {
-    display: inline-flex;
-    align-items: center;
+.lt-chip,
+.port-chip {
     background-color: var(--lt-chip-bg);
     border: 1px solid var(--lt-chip-border);
     color: var(--lt-chip-text);
     border-radius: 5px;
     font-size: 11.5px;
     font-weight: 500;
+    white-space: nowrap;
+}
+
+.lt-chip {
+    display: inline-flex;
+    align-items: center;
     padding: 2px 7px;
     line-height: 1.3;
-    white-space: nowrap;
 }
 
 .port-chip {
     display: inline-block;
-    background-color: var(--lt-chip-bg);
-    border: 1px solid var(--lt-chip-border);
-    color: var(--lt-chip-text);
-    border-radius: 5px;
     font-family: var(--lt-font-mono);
-    font-size: 11.5px;
-    font-weight: 500;
     padding: 2px 6px;
     line-height: 1.25;
-    white-space: nowrap;
     font-variant-numeric: tabular-nums;
 }
 
@@ -440,7 +439,7 @@ a:hover {
     max-width: 172px;
 }
 
-/* Subtle Inline Notices */
+/* Notices */
 .lt-notice {
     border-radius: 8px;
     padding: 12px 14px;
@@ -475,7 +474,7 @@ a:hover {
     color: var(--lt-high-text);
 }
 
-/* Progressive Disclosure */
+/* Expandable details */
 .lt-details {
     background-color: var(--lt-bg-surface);
     border: 1px solid var(--lt-border-default);
@@ -509,7 +508,7 @@ a:hover {
     color: var(--lt-text-primary);
 }
 
-/* Forms & Filter Bars */
+/* Forms & filter bars */
 .form-control,
 .form-select {
     border-color: var(--lt-border-strong);
@@ -519,17 +518,9 @@ a:hover {
 }
 
 .form-select {
-    -webkit-appearance: none;
-    appearance: none;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    overflow-wrap: normal;
-    word-break: normal;
-}
-
-.form-select::picker-icon {
-    display: none;
 }
 
 input.form-control-sm,
@@ -619,7 +610,7 @@ textarea.form-control-sm {
 
 .lt-findings-table thead th,
 .lt-findings-table tbody td {
-    padding: 9px 9px;
+    padding: 9px;
     font-size: 12.5px;
 }
 
@@ -634,19 +625,11 @@ textarea.form-control-sm {
     font-size: 12px;
 }
 
-/* Empty State, Onboarding Steps, Dropzone, Code Block, Charts */
+/* Empty states, upload zone, code blocks & charts */
 .lt-empty-state {
     text-align: center;
     padding: 36px 20px;
     color: var(--lt-text-muted);
-}
-
-.lt-step-card {
-    background-color: var(--lt-bg-surface);
-    border: 1px solid var(--lt-border-default);
-    border-radius: 10px;
-    padding: 16px 18px;
-    height: 100%;
 }
 
 .lt-dropzone {
@@ -705,7 +688,7 @@ textarea.form-control-sm {
     color: var(--lt-text-primary);
 }
 
-/* Restrained Bootstrap Pagination & Dropdown Overrides */
+/* Pagination & dropdowns */
 .pagination .page-link {
     color: var(--lt-text-secondary);
     border-color: var(--lt-border-default);

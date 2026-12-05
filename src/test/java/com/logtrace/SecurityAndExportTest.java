@@ -44,7 +44,7 @@ class SecurityAndExportTest {
     }
 
     @Test
-    void defaultBlocklistIncludesOnlyHighRiskOrBlockTaggedPublicIpsAndExcludesLowAndBenign() {
+    void defaultBlocklistIncludesOnlyConfirmedOrHighRiskPublicIps() {
         CaseIpFinding highDefault = finding("45.33.32.156", false, "HIGH", "NEEDS_REVIEW");
         CaseIpFinding medBlockCandidate = finding("185.220.101.1", false, "MEDIUM", "BLOCK_CANDIDATE");
         CaseIpFinding lowBlocked = finding("91.240.118.172", false, "LOW", "BLOCKED");
@@ -69,7 +69,6 @@ class SecurityAndExportTest {
         assertTrue(nginx.contains("deny 185.220.101.1;"));
         assertTrue(nginx.contains("deny 91.240.118.172;"));
 
-        // Critical F-1 assertions: never block LOW/MEDIUM unconfirmed visitors, BENIGN, private/reserved, or non-IPs
         assertFalse(nginx.contains("198.235.24.130"));
         assertFalse(nginx.contains("202.30.50.51"));
         assertFalse(nginx.contains("1.1.1.1"));
@@ -109,10 +108,23 @@ class SecurityAndExportTest {
                 session, null, Map.of(), Map.of("X-CSRF-Token", token));
         assertTrue(CsrfTokenUtil.isValid(validHeaderReq));
 
-        // S-2: Token supplied ONLY in URL query string must be rejected so secrets never live in URLs
+        // Tokens supplied only via URL query string (including percent-encoded or multi-param) are rejected
         HttpServletRequest queryLeakReq = createRequestProxy(
                 session, "_csrf=" + token, Map.of("_csrf", new String[]{token}), Map.of());
         assertFalse(CsrfTokenUtil.isValid(queryLeakReq));
+
+        String encodedQuery = "_csrf=%" + Integer.toHexString(token.charAt(0)) + token.substring(1);
+        HttpServletRequest encodedQueryLeakReq = createRequestProxy(
+                session, encodedQuery, Map.of("_csrf", new String[]{token}), Map.of());
+        assertFalse(CsrfTokenUtil.isValid(encodedQueryLeakReq));
+
+        HttpServletRequest doubleQueryLeakReq = createRequestProxy(
+                session, "_csrf=dummy&_csrf=" + token, Map.of("_csrf", new String[]{"dummy", token}), Map.of());
+        assertFalse(CsrfTokenUtil.isValid(doubleQueryLeakReq));
+
+        HttpServletRequest queryPlusBodyReq = createRequestProxy(
+                session, "_csrf=dummy", Map.of("_csrf", new String[]{"dummy", token}), Map.of());
+        assertTrue(CsrfTokenUtil.isValid(queryPlusBodyReq));
 
         HttpServletRequest forgedReq = createRequestProxy(
                 session, null, Map.of("_csrf", new String[]{"forged-token"}), Map.of());
@@ -121,10 +133,6 @@ class SecurityAndExportTest {
         HttpServletRequest noSessionReq = createRequestProxy(
                 null, null, Map.of("_csrf", new String[]{token}), Map.of());
         assertFalse(CsrfTokenUtil.isValid(noSessionReq));
-
-        String rotated = CsrfTokenUtil.rotateToken(getReq);
-        assertNotEquals(token, rotated);
-        assertEquals(64, rotated.length());
     }
 
     private static CaseIpFinding finding(String ip, boolean privateIp, String riskLevel, String actionTag) {

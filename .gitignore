@@ -65,3 +65,8 @@ Thumbs.db
 !sample-logs/*.log
 !src/main/resources/sample_access.log
 
+# Local submission reports (contain student ID / name)
+docs/*.docx
+docs/*.pdf
+
+

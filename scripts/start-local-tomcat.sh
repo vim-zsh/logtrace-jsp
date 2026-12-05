@@ -95,6 +95,8 @@ fi
 if [ -f "$LOCAL_CONFIG_SRC" ]; then
     cp "$LOCAL_CONFIG_SRC" "$CATALINA_BASE/conf/logtrace.properties"
     chmod 600 "$CATALINA_BASE/conf/logtrace.properties"
+else
+    rm -f "$CATALINA_BASE/conf/logtrace.properties"
 fi
 
 rm -f "$CATALINA_BASE/conf/Catalina/localhost/logtrace.xml"

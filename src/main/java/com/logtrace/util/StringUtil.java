@@ -1,20 +1,19 @@
 package com.logtrace.util;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 
-/**
- * Shared null-safe string normalization, truncation, and comma-separated token utilities.
- */
 public final class StringUtil {
 
     private StringUtil() {
     }
 
     public static boolean isBlank(String value) {
-        return value == null || value.trim().isEmpty();
+        return value == null || value.isBlank();
     }
 
     public static String trimToNull(String value) {
@@ -64,7 +63,16 @@ public final class StringUtil {
             return null;
         }
         String trimmed = code.trim().toUpperCase(Locale.ROOT);
-        return trimmed.length() >= 2 ? trimmed.substring(0, 2) : null;
+        if (trimmed.length() != 2) {
+            return null;
+        }
+        char c0 = trimmed.charAt(0);
+        char c1 = trimmed.charAt(1);
+        return (c0 >= 'A' && c0 <= 'Z' && c1 >= 'A' && c1 <= 'Z') ? trimmed : null;
+    }
+
+    public static String urlEncode(String value) {
+        return value == null ? "" : URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
     public static Set<String> splitCsvSet(String csv) {
@@ -85,9 +93,16 @@ public final class StringUtil {
         while (start <= len) {
             int comma = csv.indexOf(',', start);
             int end = comma < 0 ? len : comma;
-            String token = csv.substring(start, end).trim();
-            if (!token.isEmpty()) {
-                target.add(token);
+            int s = start;
+            int e = end;
+            while (s < e && csv.charAt(s) <= ' ') {
+                s++;
+            }
+            while (e > s && csv.charAt(e - 1) <= ' ') {
+                e--;
+            }
+            if (s < e) {
+                target.add(csv.substring(s, e));
             }
             if (comma < 0) {
                 break;
@@ -101,12 +116,21 @@ public final class StringUtil {
             return false;
         }
         String needle = target.trim();
+        int nLen = needle.length();
         int start = 0;
         int len = csv.length();
         while (start <= len) {
             int comma = csv.indexOf(',', start);
             int end = comma < 0 ? len : comma;
-            if (csv.substring(start, end).trim().equalsIgnoreCase(needle)) {
+            int s = start;
+            int e = end;
+            while (s < e && csv.charAt(s) <= ' ') {
+                s++;
+            }
+            while (e > s && csv.charAt(e - 1) <= ' ') {
+                e--;
+            }
+            if ((e - s) == nLen && csv.regionMatches(true, s, needle, 0, nLen)) {
                 return true;
             }
             if (comma < 0) {

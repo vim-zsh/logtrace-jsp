@@ -10,23 +10,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
-/**
- * Rule-based 0..100 risk scoring engine:
- * {@code min(100, S_log(<=50) + S_abuse(<=40) + S_infra(<=10))}.
- *
- * <ul>
- *   <li>{@code S_log} (&lt;=50): base (25 for direct payload attacks SQLI/PATH_TRAVERSAL/XSS/CMD_RCE;
- *       15 for scan/bruteforce attacks SCANNER_UA/SENSITIVE_FILE_SCAN/BRUTE_FORCE_AUTH/EXCESSIVE_404)
- *       + volume bonus {@code min(25, suspiciousRequests * 2)}
- *       + {@code 5} when a direct payload request received a {@code 2xx} status code, capped at 50.</li>
- *   <li>{@code S_abuse} (&lt;=40): {@code min(40, abuseApiScore + diversityScore)} where
- *       {@code abuseApiScore = round(confidence * 0.4)} when {@code ABUSEIPDB} was queried (else 0),
- *       and {@code diversityScore = 15} for &gt;=3 attack types or {@code 8} for 2 attack types (else 0).
- *       Monotonic: enabling AbuseIPDB never lowers the score relative to unconfigured API keys.</li>
- *   <li>{@code S_infra} (&lt;=10): {@code +5} if {@code exposedVulnsCount > 0} + {@code +5} if high-risk port
- *       ({@code 22, 23, 3389, 3128, 8080}) is open.</li>
- * </ul>
- */
 public class RiskScoringService {
 
     public static final String LEVEL_HIGH = RiskLevel.HIGH.name();
@@ -47,7 +30,7 @@ public class RiskScoringService {
             AccessLogParser.ATTACK_EXCESSIVE_404
     );
 
-    private static final Set<String> HIGH_RISK_PORTS = Set.of("22", "23", "3389", "3128", "8080");
+    private static final String[] HIGH_RISK_PORTS = {"22", "23", "3389", "3128", "8080"};
 
     public RiskResult score(AccessLogParser.IpLogSummary summary, IpIntel intel) {
         if (summary == null) {
@@ -95,14 +78,9 @@ public class RiskScoringService {
         int sInfra = calculateInfraScore(exposedVulnsCount, openPorts);
 
         int total = Math.min(100, sLog + sAbuse + sInfra);
-        return new RiskResult(total, resolveRiskLevel(total), sLog, sAbuse, sInfra);
+        return new RiskResult(total, RiskLevel.resolveCode(total), sLog, sAbuse, sInfra);
     }
 
-    /**
-     * Uses persisted snapshot component scores ({@code scoreLog}, {@code scoreAbuse}, {@code scoreInfra})
-     * when already stored on {@link CaseIpFinding} so breakdown sum always matches {@code riskScore},
-     * or computes them when uninitialized, then populates plain-Korean explanations.
-     */
     public void populateBreakdown(CaseIpFinding finding) {
         if (finding == null) {
             return;
@@ -113,7 +91,7 @@ public class RiskScoringService {
         RiskResult effectiveResult;
         if (finding.getRiskScore() > 0 && storedComponentSum > 0) {
             String storedLevel = StringUtil.isBlank(finding.getRiskLevel())
-                    ? resolveRiskLevel(finding.getRiskScore())
+                    ? RiskLevel.resolveCode(finding.getRiskScore())
                     : finding.getRiskLevel();
             effectiveResult = new RiskResult(
                     finding.getRiskScore(),
@@ -162,7 +140,7 @@ public class RiskScoringService {
             boolean hasDiversity = attackTypes.size() >= 2;
             if (hasAbuseSignal && hasDiversity) {
                 parts.add("외부 악성 신고 신뢰도 " + finding.getAbuseConfidenceScore()
-                        + "%·복합 공격 " + attackTypes.size() + "종(" + result.getSAbuse() + "점)");
+                        + "%, 복합 공격 " + attackTypes.size() + "종(" + result.getSAbuse() + "점)");
             } else if (hasAbuseSignal) {
                 parts.add("외부 악성 신고 신뢰도 " + finding.getAbuseConfidenceScore() + "%(" + result.getSAbuse() + "점)");
             } else {
@@ -173,7 +151,7 @@ public class RiskScoringService {
             boolean hasVulns = finding.getExposedVulnsCount() > 0;
             boolean hasRiskyPort = hasHighRiskOpenPort(finding.getOpenPorts());
             if (hasVulns && hasRiskyPort) {
-                parts.add("원격 포트·알려진 취약점 " + finding.getExposedVulnsCount() + "건 노출(" + result.getSInfra() + "점)");
+                parts.add("원격 포트와 알려진 취약점 " + finding.getExposedVulnsCount() + "건 노출(" + result.getSInfra() + "점)");
             } else if (hasVulns) {
                 parts.add("알려진 취약점 " + finding.getExposedVulnsCount() + "건 노출(" + result.getSInfra() + "점)");
             } else {
@@ -196,7 +174,7 @@ public class RiskScoringService {
             return "특이 위험이 없어 별도 조치가 필요하지 않습니다";
         }
         if (isPrivate) {
-            return "내부 사설망 기기이므로 본인·팀의 테스트 접속인지 확인하세요";
+            return "내부 사설망 기기이므로 본인이나 팀의 테스트 접속인지 확인하세요";
         }
         String level = !StringUtil.isBlank(finding.getRiskLevel())
                 ? finding.getRiskLevel()
@@ -255,12 +233,15 @@ public class RiskScoringService {
     }
 
     static boolean hasHighRiskOpenPort(String openPorts) {
-        Set<String> ports = StringUtil.splitCsvSet(openPorts);
-        return !ports.isEmpty() && containsAny(ports, HIGH_RISK_PORTS);
-    }
-
-    public static String resolveRiskLevel(int riskScore) {
-        return RiskLevel.resolveCode(riskScore);
+        if (StringUtil.isBlank(openPorts)) {
+            return false;
+        }
+        for (String port : HIGH_RISK_PORTS) {
+            if (StringUtil.containsCsvTokenIgnoreCase(openPorts, port)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static class RiskResult {

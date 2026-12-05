@@ -4,7 +4,7 @@
          xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee https://jakarta.ee/xml/ns/jakartaee/web-app_6_0.xsd"
          version="6.0">
 
-    <display-name>LogTrace Web Log Forensics Console</display-name>
+    <display-name>LogTrace</display-name>
 
     <session-config>
         <session-timeout>30</session-timeout>
@@ -29,7 +29,19 @@
         <location>/WEB-INF/views/error.jsp</location>
     </error-page>
     <error-page>
+        <error-code>403</error-code>
+        <location>/WEB-INF/views/error.jsp</location>
+    </error-page>
+    <error-page>
         <error-code>404</error-code>
+        <location>/WEB-INF/views/error.jsp</location>
+    </error-page>
+    <error-page>
+        <error-code>405</error-code>
+        <location>/WEB-INF/views/error.jsp</location>
+    </error-page>
+    <error-page>
+        <error-code>429</error-code>
         <location>/WEB-INF/views/error.jsp</location>
     </error-page>
     <error-page>

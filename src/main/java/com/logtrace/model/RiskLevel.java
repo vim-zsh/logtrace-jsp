@@ -1,8 +1,5 @@
 package com.logtrace.model;
 
-/**
- * Canonical risk level thresholds (HIGH &gt;= 70, MEDIUM &gt;= 35, LOW &lt; 35).
- */
 public enum RiskLevel {
     HIGH(70),
     MEDIUM(35),
@@ -12,10 +9,6 @@ public enum RiskLevel {
 
     RiskLevel(int minScore) {
         this.minScore = minScore;
-    }
-
-    public int getMinScore() {
-        return minScore;
     }
 
     public static RiskLevel fromScore(int riskScore) {

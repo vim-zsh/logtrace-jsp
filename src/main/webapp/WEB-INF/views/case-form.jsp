@@ -1,6 +1,7 @@
 <%@ page contentType="text/html; charset=UTF-8" pageEncoding="UTF-8" %>
 <%@ taglib prefix="c" uri="jakarta.tags.core" %>
 <%@ taglib prefix="fn" uri="jakarta.tags.functions" %>
+<%@ taglib prefix="lt" tagdir="/WEB-INF/tags" %>
 <c:set var="pageTitle" value="새 로그 점검" scope="request" />
 <c:set var="activeNav" value="new" scope="request" />
 <%@ include file="/WEB-INF/views/common/header.jspf" %>
@@ -52,7 +53,7 @@
 
                     <div class="mb-3">
                         <label for="logFile" class="form-label fw-semibold">
-                            접속 기록 파일 올리기 <span class="text-muted fw-normal small">(최대 10MB, .log / .txt · Apache·Nginx·Tomcat 형식 자동 인식)</span>
+                            접속 기록 파일 올리기 <span class="text-muted fw-normal small">(최대 10MB, .log / .txt, Apache, Nginx, Tomcat 형식 자동 인식)</span>
                         </label>
                         <div class="lt-dropzone">
                             <input type="file" class="form-control" id="logFile" name="logFile" accept=".log,.txt,text/plain">
@@ -69,7 +70,7 @@
                     </div>
 
                     <details class="lt-details mb-4" ${not empty formAnalystMemo ? 'open' : ''}>
-                        <summary>점검 메모 남기기 (선택 · 대상 서버나 참고 배경 기록)</summary>
+                        <summary>점검 메모 남기기 (선택 사항, 대상 서버나 참고 배경 기록)</summary>
                         <div class="p-3">
                             <label for="analystMemo" class="form-label fw-semibold small">점검 메모</label>
                             <textarea class="form-control form-control-sm" id="analystMemo" name="analystMemo" rows="2"
@@ -127,15 +128,9 @@
                     <li><strong class="text-dark">서버 포트·취약점 노출 (최대 10점)</strong>: 접속한 공인 IP에서 알려진 취약점(CVE, +5점)이나 주요 관리 포트(22, 23, 3389, 3128, 8080, +5점)가 확인되면 가산합니다.</li>
                 </ul>
                 <div class="d-flex flex-wrap gap-2 mb-3">
-                    <span class="lt-pill lt-pill-high">
-                        <span class="lt-dot" aria-hidden="true"></span>위험 · 70점 이상
-                    </span>
-                    <span class="lt-pill lt-pill-med">
-                        <span class="lt-dot" aria-hidden="true"></span>주의 · 35∼69점
-                    </span>
-                    <span class="lt-pill lt-pill-low">
-                        <span class="lt-dot" aria-hidden="true"></span>낮음 · 34점 이하
-                    </span>
+                    <lt:riskPill level="HIGH" label="위험 (70점 이상)" />
+                    <lt:riskPill level="MEDIUM" label="주의 (35∼69점)" />
+                    <lt:riskPill level="LOW" label="낮음 (34점 이하)" />
                 </div>
                 <div class="small text-muted pt-2 border-top">
                     업로드 시점 원본 데이터의 SHA-256 해시값을 함께 기록하며, 보관 중인 원본 파일과 대조할 때 사용합니다.

@@ -148,13 +148,12 @@ class ThreatGuideTest {
 
         IpIntel invalid = ThreatEnrichmentService.buildInvalidIpIntel("crawl.example.com");
         assertEquals(ThreatGuide.LEVEL_LOW, ThreatGuide.explainIpIntel(invalid).getLevel());
-        assertEquals("비IP 문자열", ThreatGuide.explainIpIntel(invalid).getBadgeText());
+        assertEquals("IP 형식 아님", ThreatGuide.explainIpIntel(invalid).getBadgeText());
 
         IpIntel unavailable = ThreatEnrichmentService.buildApiUnavailableIntel("45.33.32.156");
         assertEquals(ThreatGuide.LEVEL_LOW, ThreatGuide.explainIpIntel(unavailable).getLevel());
         assertEquals("조회 대기", ThreatGuide.explainIpIntel(unavailable).getBadgeText());
 
-        // F-5: Without AbuseIPDB in sourceApis -> explicitly states "미조회"
         IpIntel uncheckedClean = new IpIntel();
         uncheckedClean.setIpAddress("1.1.1.1");
         uncheckedClean.setPrivateIp(false);
@@ -167,7 +166,6 @@ class ThreatGuideTest {
         assertEquals(ThreatGuide.LEVEL_CLEAN, uncheckedVerdict.getLevel());
         assertTrue(uncheckedVerdict.getSummary().contains("미조회"));
 
-        // F-5: With AbuseIPDB in sourceApis and 0% confidence -> confirms 0% abuse reports
         IpIntel checkedClean = new IpIntel();
         checkedClean.setIpAddress("1.1.1.1");
         checkedClean.setPrivateIp(false);
